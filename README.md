@@ -1,76 +1,28 @@
-# PM Task Hub
+# Turtil Ops & Release Hub
 
-A zero-setup, browser-only coordination workspace built for project managers who need clear visibility into **task dependencies, blockers, team workload balance, and structured handoffs**.
+A browser-only release, QA, P0, sales coordination, and daily school usage hub tailored for **Vyas Y at Turtil** — deployed directly on GitHub Pages with zero backend setup.
 
-No backend, no database, and no build step required — all data persists in `localStorage` with one-click JSON export/import and GitHub Pages compatibility out of the box.
+Live app: **[https://yalamudivyas.github.io/pm-task-hub/](https://yalamudivyas.github.io/pm-task-hub/)**
 
-## Key Features
+## Built-In Turtil Rules & Workflows
+- **Strict Binary Status**: `Done` or `Not Done` only across Tasks, Requirements, and Sales.
+- **2-Hour P0 SLA Timer**: Live ticking elapsed/remaining timer on every open P0 (global top banner + dashboard + table + inspector). Automatically flags **`ESCALATE > 2h`** with a one-click **`Report to Sathwik`** button.
+- **One-Page Requirement Design Gate**: Enforces `1-Page Req Ready → Venu Approved (Teams) → Tag @Kumar @Ananya in Product Internal chat → Priority Status`. Auto-flags designs started before a 1-page requirement exists.
+- **Sales Onboarding Blocker Auto-Flag**: Whenever Sales gives an onboarding date and a requested feature is `No` or `Partial`, the row is auto-flagged as a Sales Onboarding Blocker with one-click **`Make P0`**.
+- **Per-Client Daily School Usage (All 7 Apps & 5 USPs)**: Tracks every school per client across `Expertz Web`, `Expertz App`, `Parentz`, `Driverz`, `Onboarding Agent`, `Nexus`, and `Turtil Intelligence`, plus the 5 USPs (`Admissions`, `Institution Desk`, `Analytics`, `Content / Branding Page`, `Onboarding Agent`).
+- **Fixed IST Routine Checkpoints**: `9:30 AM`, `11:30 AM`, `1:30 PM`, `4:00 PM`, and `6:00 PM` IST checklist (auto-resets each day) plus one-click **`.ics` recurring calendar reminder download** (Mon–Sat).
+- **One-Click Exports**: Full **Report to Sathwik** copy (daily per-client/all-schools + P0s + blockers), **Morning Brief** copy, **CSV export** on every sheet (for Google Sheets), **Bulk Paste** task importer, and JSON backup/restore.
 
-### 1. Task Dependencies & Blocker Tracking
-- **Interactive Dependency Map** — Layered topological SVG graph that plots tasks by dependency stage. Click any node to trace its full upstream blocker chain (amber) and downstream unlock chain (teal). Double-click to inspect and edit links.
-- **Cycle Protection** — DFS cycle detection blocks self-loops and circular dependencies (`A → B → A`) before they enter your schedule.
-- **Automatic Gate States** — Every task is automatically classified as `Ready`, `Waiting`, `At Risk` (when waiting on an overdue/externally blocked upstream task or due soon), `Blocked` (explicit external blocker), or `Done`.
-- **External Blocker Tracking** — Flag external approvals or vendor dependencies with who you are waiting on, the reason, and elapsed age in days.
-- **Unlock Impact Ranking** — Surfaces highest-leverage bottlenecks ranked by how many downstream tasks they unblock directly or transitively.
-- **One-Click Nudge Messages** — Copy a ready-to-paste Slack/email follow-up mentioning the blocker, owner, age, and impacted downstream tasks.
+## 5 Sheets / Views (+ Dashboard)
+1. **Dashboard** — KPIs, live P0 queue, 5-USP adoption bars, 5 IST checkpoints, and approval/sales action queue
+2. **Tasks & P0 Log** — Grouped by `Onboarding Agent P0`, `Clients & Sales`, `Driverz / Transport`, `Requirements & Design`, and `QA & Bugs`
+3. **Req & Design Gate** — Visual approval stepper + `@Kumar @Ananya` Teams message generator
+4. **Sales & Blockers** — Onboarding dates, supported? check, auto-flags & `Make P0`
+5. **School Usage** — Client-grouped matrix of all schools, 7 apps, 5 USPs, stale-today flags, and daily health
+6. **Deps & Team** — Interactive SVG dependency map (cycle protection) + editable stakeholder/dev roster (`Venu`, `Sathwik`, `Kumar`, `Ananya`, Sales, Design, Devs)
 
-### 2. Team Assignments, Workload Balance & Handoffs
-- **Live Capacity Bars** — Calculates allocated active hours against each teammate's editable weekly capacity (`Available`, `Balanced`, `Heavy`, `Overloaded`). Completed tasks automatically drop off active load.
-- **Drag-and-Drop Rebalancing** — Drag any task card directly between teammates to shift load and update workload metrics immediately.
-- **Structured Handoff Notes** — Track `From → To` ownership transitions with **What's Done / Context**, **Open Questions & Watchouts**, deliverable URL, status (`Pending Acceptance`, `Needs Info`, `Accepted`), and optional ownership reassignment.
-- **Standup / Coordination Digest** — Copy a clean Markdown summary of top bottlenecks, workload alerts, and pending handoffs with one click.
-
-### Everyday Polish
-- Keyboard shortcuts: `N` new task, `H` log handoff, `/` search, `Esc` close modal/drawer
-- Undo toasts on task deletions, dependency unlinks, blocker clears, and resets
-- JSON Export / Import and Reset to Demo Workspace (`Q4 Checkout Redesign` sample data)
-- Responsive layout across desktop, tablet, and mobile
-
-## Running Locally
-
-Because the app uses native ES modules with zero build step, serve the folder over HTTP:
-
+## Running Tests & Locally
 ```bash
+node --test tests/*.test.mjs
 python3 -m http.server 8080
-```
-
-Then open `http://localhost:8080`.
-
-## Running Tests
-
-Unit tests cover cycle detection, transitive chain traversal, blocker gate classification, layered SVG layout ordering, workload calculations, and digest/nudge formatting using Node's built-in test runner:
-
-```bash
-node --test tests/graph.test.mjs
-```
-
-## Deploying to GitHub Pages
-
-A workflow is included at `.github/workflows/pages.yml`. In your repository settings:
-1. Go to **Settings → Pages**.
-2. Under **Build and deployment → Source**, choose **GitHub Actions**.
-3. Push to `main` (or trigger **Deploy GitHub Pages** manually in the Actions tab).
-
-## Project Structure
-
-```text
-pm-task-hub/
-├── index.html                   # Semantic app shell, navigation, drawer, modals
-├── styles.css                   # Warm alabaster design system & responsive layout
-├── js/
-│   ├── graph.js                 # Pure dependency graph, cycle check, workload & digest logic
-│   ├── seed.js                  # Relative-dated Q4 Checkout Redesign demo workspace
-│   ├── store.js                 # localStorage state store, undo snapshots & JSON import/export
-│   ├── ui.js                    # Safe escaping, badges, dates & clipboard helpers
-│   ├── drawer.js                # Task inspector with dependency editor & handoff notes
-│   ├── app.js                   # Router, modals, keyboard shortcuts & event wiring
-│   └── views/
-│       ├── overview.js          # Coordination metrics, bottlenecks & snapshots
-│       ├── dep-map.js           # Interactive layered SVG dependency graph
-│       ├── tasks.js             # Filterable blocker/task matrix
-│       ├── team.js              # Capacity bars & drag-and-drop reassignment
-│       └── handoffs.js          # Structured handoff inbox
-├── tests/
-│   └── graph.test.mjs           # Built-in Node unit tests
-└── .github/workflows/pages.yml  # GitHub Pages deployment workflow
 ```

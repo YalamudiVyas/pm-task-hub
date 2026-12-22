@@ -1,13 +1,17 @@
 import { analyzeGraph, wouldCreateCycle } from './graph.js';
 import {
+  PRODUCTS,
+  USPS,
+  TASK_CATEGORIES,
+  getP0TimerState,
+  getTaskFlags,
+} from './turtil-rules.js';
+import {
   esc,
-  safeUrl,
-  renderAvatar,
-  renderGatePill,
+  renderPriorityPill,
+  renderStatusToggle,
+  renderFlags,
   formatShortDate,
-  STATUS_LABELS,
-  PRIORITY_LABELS,
-  HANDOFF_STATUS_LABELS,
 } from './ui.js';
 
 export function renderTaskDrawer(drawerEl, state, taskId, ctx) {
@@ -17,36 +21,37 @@ export function renderTaskDrawer(drawerEl, state, taskId, ctx) {
     return;
   }
 
-  const byMember = new Map(state.members.map((m) => [m.id, m]));
+  const now = new Date();
   const byTask = new Map(state.tasks.map((t) => [t.id, t]));
   const metaMap = analyzeGraph(state.tasks);
   const m = metaMap.get(task.id);
-  const taskHandoffs = state.handoffs.filter((h) => h.taskId === task.id);
+  const timer = getP0TimerState(task, now.getTime());
+  const flags = getTaskFlags(task, now);
 
-  // Exclude self and already-linked tasks; mark cycle-creating candidates so the user sees why.
   const depCandidates = state.tasks
     .filter((t) => t.id !== task.id && !(task.blockedBy || []).includes(t.id))
-    .map((t) => ({
-      task: t,
-      causesCycle: wouldCreateCycle(state.tasks, task.id, t.id),
-    }));
-
-  const workstreams = [...new Set([...state.tasks.map((t) => t.workstream), 'Platform', 'Design', 'Web', 'Quality', 'Operations'])];
+    .map((t) => ({ task: t, causesCycle: wouldCreateCycle(state.tasks, task.id, t.id) }));
 
   drawerEl.innerHTML = `
     <div class="drawer-header">
       <div style="min-width:0;flex:1;">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
           <span class="task-id">${esc(task.id)}</span>
-          ${renderGatePill(m.gateState)}
-          ${m.unlockImpact > 0 ? `<span style="font-size:11.5px;font-weight:600;color:var(--accent);">Unblocks ${m.unlockImpact}</span>` : ''}
+          ${renderPriorityPill(task.priority)}
+          ${timer ? `<span class="p0-timer-pill is-${timer.level}" data-live-timer="${esc(task.id)}">${esc(timer.shortTimer)} &middot; ${esc(timer.label)}</span>` : ''}
         </div>
-        <h2 style="font-size:17px;line-height:1.3;">${esc(task.title)}</h2>
+        <h2 style="font-size:16.5px;line-height:1.3;">${esc(task.title)}</h2>
+        <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          ${renderStatusToggle(task.id, task.status, 'data-dr-toggle-status')}
+          <button type="button" class="btn btn-secondary btn-sm" id="dr-report-sathwik">Report to Sathwik</button>
+        </div>
       </div>
-      <button type="button" class="icon-btn" id="drawer-close" aria-label="Close task inspector">&times;</button>
+      <button type="button" class="icon-btn" id="drawer-close" aria-label="Close inspector">&times;</button>
     </div>
 
     <div class="drawer-body">
+      <div>${renderFlags(flags)}</div>
+
       <section>
         <div class="drawer-section-title">Task Details</div>
         <div class="drawer-fields">
@@ -54,93 +59,80 @@ export function renderTaskDrawer(drawerEl, state, taskId, ctx) {
             <label for="dr-title">Title</label>
             <input id="dr-title" type="text" value="${esc(task.title)}" />
           </div>
-
           <div class="field">
-            <label for="dr-status">Status</label>
-            <select id="dr-status">
-              ${Object.entries(STATUS_LABELS)
-                .map(([k, v]) => `<option value="${k}" ${task.status === k ? 'selected' : ''}>${v}</option>`)
-                .join('')}
+            <label for="dr-category">Category</label>
+            <select id="dr-category">
+              ${TASK_CATEGORIES.map((c) => `<option value="${esc(c)}" ${task.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
             </select>
           </div>
-
-          <div class="field">
-            <label for="dr-assignee">Owner</label>
-            <select id="dr-assignee">
-              ${state.members
-                .map((mem) => `<option value="${esc(mem.id)}" ${task.assigneeId === mem.id ? 'selected' : ''}>${esc(mem.name)}</option>`)
-                .join('')}
-            </select>
-          </div>
-
           <div class="field">
             <label for="dr-priority">Priority</label>
             <select id="dr-priority">
-              ${Object.entries(PRIORITY_LABELS)
-                .map(([k, v]) => `<option value="${k}" ${task.priority === k ? 'selected' : ''}>${v}</option>`)
-                .join('')}
+              <option value="P0" ${task.priority === 'P0' ? 'selected' : ''}>P0 (2h SLA)</option>
+              <option value="P1" ${task.priority === 'P1' ? 'selected' : ''}>P1</option>
+              <option value="P2" ${task.priority === 'P2' ? 'selected' : ''}>P2</option>
             </select>
           </div>
-
           <div class="field">
-            <label for="dr-workstream">Workstream</label>
-            <select id="dr-workstream">
-              ${workstreams
-                .map((ws) => `<option value="${esc(ws)}" ${task.workstream === ws ? 'selected' : ''}>${esc(ws)}</option>`)
-                .join('')}
+            <label for="dr-product">Product</label>
+            <select id="dr-product">
+              ${PRODUCTS.map((p) => `<option value="${esc(p)}" ${task.product === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
             </select>
           </div>
-
           <div class="field">
-            <label for="dr-effort">Effort (hours)</label>
-            <input id="dr-effort" type="number" min="1" max="120" value="${task.effortHours}" />
+            <label for="dr-usp">USP</label>
+            <select id="dr-usp">
+              ${USPS.map((u) => `<option value="${esc(u)}" ${task.usp === u ? 'selected' : ''}>${esc(u)}</option>`).join('')}
+            </select>
           </div>
-
           <div class="field">
-            <label for="dr-due">Due Date</label>
+            <label for="dr-client">Client / School</label>
+            <input id="dr-client" type="text" value="${esc(task.client || '')}" />
+          </div>
+          <div class="field">
+            <label for="dr-owner">Owner</label>
+            <select id="dr-owner">
+              ${state.members.map((mem) => `<option value="${esc(mem.id)}" ${task.ownerId === mem.id ? 'selected' : ''}>${esc(mem.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="dr-due">Due / Target Date</label>
             <input id="dr-due" type="date" value="${esc(task.dueDate || '')}" />
           </div>
-
+          <div class="field" style="justify-content:end;gap:6px;">
+            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="dr-req" ${task.hasOnePageReq ? 'checked' : ''} /> 1-Page Req Ready</label>
+            <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="dr-sales" ${task.salesBlocker ? 'checked' : ''} /> Sales Blocker</label>
+          </div>
           <div class="field field-full">
-            <label for="dr-notes">Notes</label>
-            <textarea id="dr-notes" placeholder="Scope notes, acceptance criteria, or context…">${esc(task.notes || '')}</textarea>
+            <label for="dr-notes">Notes / Next Action</label>
+            <textarea id="dr-notes">${esc(task.notes || '')}</textarea>
           </div>
         </div>
       </section>
 
       <section>
-        <div class="drawer-section-title">
-          <span>Waiting On (${m.upstreamIds.length})</span>
-          <button type="button" class="btn btn-ghost btn-sm" id="dr-copy-nudge" style="height:24px;font-size:11.5px;">Copy Nudge</button>
-        </div>
-
+        <div class="drawer-section-title">Waiting On (${m.upstreamIds.length})</div>
         ${
           m.upstreamIds.length === 0
-            ? `<p style="margin:0 0 6px;font-size:12.5px;color:var(--ink-muted);">No upstream task dependencies — clear on internal tasks.</p>`
+            ? `<p style="margin:0 0 6px;font-size:12.5px;color:var(--ink-muted);">No upstream dependencies.</p>`
             : m.upstreamIds
                 .map((depId) => {
                   const dep = byTask.get(depId);
-                  const isDone = dep?.status === 'done';
                   return `
                     <div class="dep-link-row">
                       <span class="task-id">${esc(depId)}</span>
                       <button type="button" class="link-title" data-jump-task="${esc(depId)}">${esc(dep?.title || depId)}</button>
-                      <span class="pill ${isDone ? 'pill-gate-done' : 'pill-gate-waiting'}">${isDone ? 'Done' : 'Open'}</span>
-                      <button type="button" class="btn btn-ghost btn-sm" data-rm-dep="${esc(depId)}" style="height:24px;padding:0 6px;color:var(--ink-muted);" aria-label="Remove dependency ${esc(depId)}">&times;</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-rm-dep="${esc(depId)}" style="height:24px;padding:0 6px;">&times;</button>
                     </div>
                   `;
                 })
                 .join('')
         }
-
         <div class="add-dep-row">
-          <select id="dr-add-dep-select" aria-label="Add upstream blocker">
+          <select id="dr-add-dep-select">
             <option value="">+ Add task this waits on…</option>
             ${depCandidates
-              .map(
-                ({ task: c, causesCycle }) =>
-                  `<option value="${esc(c.id)}">${esc(c.id)} — ${esc(c.title)}${causesCycle ? ' (creates cycle)' : ''}</option>`
-              )
+              .map(({ task: c, causesCycle }) => `<option value="${esc(c.id)}">${esc(c.id)} — ${esc(c.title)}${causesCycle ? ' (creates cycle)' : ''}</option>`)
               .join('')}
           </select>
           <button type="button" class="btn btn-secondary btn-sm" id="dr-add-dep-btn" style="height:32px;">Link</button>
@@ -149,177 +141,71 @@ export function renderTaskDrawer(drawerEl, state, taskId, ctx) {
       </section>
 
       <section>
-        <div class="drawer-section-title">Unblocks Downstream (${m.directDownstreamIds.length})</div>
-        ${
-          m.directDownstreamIds.length === 0
-            ? `<p style="margin:0;font-size:12.5px;color:var(--ink-muted);">No tasks are directly waiting on this task.</p>`
-            : m.directDownstreamIds
-                .map((downId) => {
-                  const down = byTask.get(downId);
-                  const dm = metaMap.get(downId);
-                  return `
-                    <div class="dep-link-row">
-                      <span class="task-id">${esc(downId)}</span>
-                      <button type="button" class="link-title" data-jump-task="${esc(downId)}">${esc(down?.title || downId)}</button>
-                      ${dm ? renderGatePill(dm.gateState) : ''}
-                    </div>
-                  `;
-                })
-                .join('')
-        }
-      </section>
-
-      <section>
         <div class="drawer-section-title">
           <span>External Blocker</span>
-          ${
-            m.hasExternalBlocker
-              ? `<button type="button" class="btn btn-ghost btn-sm" id="dr-clear-ext" style="height:24px;color:var(--risk-fg);">Clear Blocker</button>`
-              : ''
-          }
+          ${task.externalBlocker?.active ? `<button type="button" class="btn btn-ghost btn-sm" id="dr-clear-ext" style="height:24px;color:var(--risk-fg);">Clear</button>` : ''}
         </div>
         ${
-          m.hasExternalBlocker
-            ? `
-              <div class="ext-blocker-card">
-                <div style="font-size:12.5px;font-weight:700;color:var(--risk-fg);">Waiting on ${esc(task.externalBlocker.waitingOn)} &middot; ${m.blockedAgeDays}d</div>
-                <div style="font-size:12.5px;color:var(--ink-primary);margin-top:4px;">${esc(task.externalBlocker.reason)}</div>
-                <div style="font-size:11.5px;color:var(--ink-muted);margin-top:4px;">Flagged since ${esc(formatShortDate(task.externalBlocker.since))}</div>
-              </div>
-            `
-            : `
-              <div class="drawer-fields">
-                <div class="field field-full">
-                  <label for="dr-ext-who">Waiting on (external team / vendor / approver)</label>
-                  <input id="dr-ext-who" type="text" placeholder="e.g. Legal Review, Vendor API Team" />
-                </div>
-                <div class="field field-full">
-                  <label for="dr-ext-reason">Reason</label>
-                  <input id="dr-ext-reason" type="text" placeholder="e.g. Waiting for signed DPA before staging enablement" />
-                </div>
-              </div>
-              <button type="button" class="btn btn-secondary btn-sm" id="dr-set-ext" style="margin-top:9px;">Flag External Blocker</button>
-            `
-        }
-      </section>
-
-      <section>
-        <div class="drawer-section-title">
-          <span>Handoff Notes (${taskHandoffs.length})</span>
-          <button type="button" class="btn btn-secondary btn-sm" id="dr-new-handoff" style="height:25px;">+ Log Handoff</button>
-        </div>
-        ${
-          taskHandoffs.length === 0
-            ? `<p style="margin:0;font-size:12.5px;color:var(--ink-muted);">No handoff notes yet. Log one when passing work to the next owner.</p>`
-            : taskHandoffs
-                .map((h) => {
-                  const from = byMember.get(h.fromMemberId);
-                  const to = byMember.get(h.toMemberId);
-                  const href = safeUrl(h.link);
-                  return `
-                    <div class="drawer-handoff">
-                      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-                        <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;">
-                          ${renderAvatar(from, 'sm')} ${esc(from?.name?.split(' ')[0] || '?')} &rarr; ${renderAvatar(to, 'sm')} ${esc(to?.name?.split(' ')[0] || '?')}
-                        </span>
-                        <span class="pill pill-handoff-${esc(h.status)}">${esc(HANDOFF_STATUS_LABELS[h.status] || h.status)}</span>
-                      </div>
-                      <p style="margin:0;font-size:12.5px;color:var(--ink-primary);">${esc(h.summary)}</p>
-                      ${
-                        h.watchouts
-                          ? `<p style="margin:6px 0 0;font-size:12px;color:var(--warn-fg);"><strong>Watchout:</strong> ${esc(h.watchouts)}</p>`
-                          : ''
-                      }
-                      <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--ink-muted);">
-                        <span>${esc(formatShortDate(h.createdAt))}${href ? ` &middot; <a href="${esc(href)}" target="_blank" rel="noopener noreferrer">Link</a>` : ''}</span>
-                        ${
-                          h.status !== 'accepted'
-                            ? `<button type="button" class="btn btn-primary btn-sm" data-dr-accept-ho="${esc(h.id)}" style="height:24px;font-size:11px;">Accept</button>`
-                            : ''
-                        }
-                      </div>
-                    </div>
-                  `;
-                })
-                .join('')
+          task.externalBlocker?.active
+            ? `<div class="ext-blocker-card">
+                <div style="font-size:12.5px;font-weight:700;color:var(--risk-fg);">Waiting on ${esc(task.externalBlocker.waitingOn)}</div>
+                <div style="font-size:12.5px;margin-top:3px;">${esc(task.externalBlocker.reason)}</div>
+                <div style="font-size:11px;color:var(--ink-muted);margin-top:3px;">Since ${esc(formatShortDate(task.externalBlocker.since))}</div>
+               </div>`
+            : `<div class="drawer-fields">
+                <div class="field field-full"><label for="dr-ext-who">Waiting on</label><input id="dr-ext-who" type="text" placeholder="e.g. School Admin / Vendor" /></div>
+                <div class="field field-full"><label for="dr-ext-reason">Reason</label><input id="dr-ext-reason" type="text" placeholder="e.g. Awaiting logo or API key" /></div>
+               </div>
+               <button type="button" class="btn btn-secondary btn-sm" id="dr-set-ext" style="margin-top:8px;">Flag Blocker</button>`
         }
       </section>
 
       <section style="border-top:1px solid var(--border);padding-top:14px;display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:12px;color:var(--ink-muted);">Changes save automatically.</span>
+        <span style="font-size:12px;color:var(--ink-muted);">Auto-saved locally</span>
         <button type="button" class="btn btn-danger btn-sm" id="dr-delete-task">Delete Task</button>
       </section>
     </div>
   `;
 
   drawerEl.querySelector('#drawer-close')?.addEventListener('click', () => ctx.closeDrawer());
+  drawerEl.querySelector('[data-dr-toggle-status]')?.addEventListener('click', () => ctx.toggleTaskStatus(task.id));
+  drawerEl.querySelector('#dr-report-sathwik')?.addEventListener('click', () => ctx.copyP0Escalation(task.id));
 
-  const bindField = (selector, key, transform = (v) => v) => {
-    const el = drawerEl.querySelector(selector);
-    if (!el) return;
-    el.addEventListener('change', () => {
-      const value = transform(el.value);
-      if (key === 'title' && !String(value).trim()) return;
-      ctx.updateTask(task.id, { [key]: value });
+  const bind = (sel, key, fn = (v) => v) => {
+    drawerEl.querySelector(sel)?.addEventListener('change', (e) => {
+      ctx.updateTask(task.id, { [key]: fn(e.target.type === 'checkbox' ? e.target.checked : e.target.value) });
     });
   };
-
-  bindField('#dr-title', 'title', (v) => v.trim());
-  bindField('#dr-status', 'status');
-  bindField('#dr-assignee', 'assigneeId');
-  bindField('#dr-priority', 'priority');
-  bindField('#dr-workstream', 'workstream');
-  bindField('#dr-effort', 'effortHours', (v) => Math.max(1, Number(v) || 1));
-  bindField('#dr-due', 'dueDate');
-  bindField('#dr-notes', 'notes', (v) => v.trim());
+  bind('#dr-title', 'title', (v) => v.trim());
+  bind('#dr-category', 'category');
+  bind('#dr-priority', 'priority');
+  bind('#dr-product', 'product');
+  bind('#dr-usp', 'usp');
+  bind('#dr-client', 'client', (v) => v.trim());
+  bind('#dr-owner', 'ownerId');
+  bind('#dr-due', 'dueDate');
+  bind('#dr-req', 'hasOnePageReq');
+  bind('#dr-sales', 'salesBlocker');
+  bind('#dr-notes', 'notes', (v) => v.trim());
 
   drawerEl.querySelector('#dr-add-dep-btn')?.addEventListener('click', () => {
-    const sel = drawerEl.querySelector('#dr-add-dep-select');
-    const errBox = drawerEl.querySelector('#dr-dep-error');
-    const blockerId = sel?.value;
-    if (!blockerId) return;
-    const res = ctx.addDependency(task.id, blockerId);
-    if (!res.ok && errBox) {
-      errBox.textContent = res.error;
-      errBox.hidden = false;
+    const id = drawerEl.querySelector('#dr-add-dep-select')?.value;
+    const err = drawerEl.querySelector('#dr-dep-error');
+    if (!id) return;
+    const res = ctx.addDependency(task.id, id);
+    if (!res.ok && err) {
+      err.textContent = res.error;
+      err.hidden = false;
     }
   });
-
-  drawerEl.querySelectorAll('[data-rm-dep]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      ctx.removeDependency(task.id, btn.dataset.rmDep);
-    });
-  });
-
-  drawerEl.querySelectorAll('[data-jump-task]').forEach((btn) => {
-    btn.addEventListener('click', () => ctx.openDrawer(btn.dataset.jumpTask));
-  });
-
-  drawerEl.querySelector('#dr-copy-nudge')?.addEventListener('click', () => ctx.copyNudge(task.id));
-
+  drawerEl.querySelectorAll('[data-rm-dep]').forEach((b) => b.addEventListener('click', () => ctx.removeDependency(task.id, b.dataset.rmDep)));
+  drawerEl.querySelectorAll('[data-jump-task]').forEach((b) => b.addEventListener('click', () => ctx.openDrawer(b.dataset.jumpTask)));
   drawerEl.querySelector('#dr-set-ext')?.addEventListener('click', () => {
     const who = drawerEl.querySelector('#dr-ext-who')?.value.trim();
     const reason = drawerEl.querySelector('#dr-ext-reason')?.value.trim();
-    if (!who || !reason) {
-      ctx.toast('Add both who you are waiting on and the reason.');
-      return;
-    }
+    if (!who || !reason) return ctx.toast('Add both who you are waiting on and reason.');
     ctx.setExternalBlocker(task.id, { waitingOn: who, reason });
   });
-
-  drawerEl.querySelector('#dr-clear-ext')?.addEventListener('click', () => {
-    ctx.setExternalBlocker(task.id, null);
-  });
-
-  drawerEl.querySelector('#dr-new-handoff')?.addEventListener('click', () => {
-    ctx.openHandoffModal(task.id);
-  });
-
-  drawerEl.querySelectorAll('[data-dr-accept-ho]').forEach((btn) => {
-    btn.addEventListener('click', () => ctx.acceptHandoff(btn.dataset.drAcceptHo));
-  });
-
-  drawerEl.querySelector('#dr-delete-task')?.addEventListener('click', () => {
-    ctx.deleteTask(task.id);
-  });
+  drawerEl.querySelector('#dr-clear-ext')?.addEventListener('click', () => ctx.setExternalBlocker(task.id, null));
+  drawerEl.querySelector('#dr-delete-task')?.addEventListener('click', () => ctx.deleteTask(task.id));
 }

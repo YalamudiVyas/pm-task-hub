@@ -1,30 +1,60 @@
 /**
- * Lightweight client-side store backed by localStorage with
- * reactive subscriptions, undo snapshots, and JSON import/export.
+ * Client-side store for Turtil Ops & Release Hub backed by localStorage
+ * with reactive updates, undo snapshots, JSON import/export, and CSV export.
  */
 
-import { createSeedState } from './seed.js';
+import { createTurtilSeedState } from './seed.js';
 import { wouldCreateCycle } from './graph.js';
+import { todayISO, getISTMinutesNow } from './turtil-rules.js';
 
-const STORAGE_KEY = 'pm-task-hub:workspace:v1';
+const STORAGE_KEY = 'turtil-ops-hub:workspace:v2';
 
 function clone(val) {
   return JSON.parse(JSON.stringify(val));
 }
 
+function normalizeState(raw) {
+  const seed = createTurtilSeedState();
+  if (!raw || !Array.isArray(raw.tasks) || !Array.isArray(raw.members)) {
+    return seed;
+  }
+  const istDate = getISTMinutesNow().dateKey;
+  const routine =
+    raw.routine && raw.routine.dateKey === istDate
+      ? raw.routine
+      : { dateKey: istDate, checked: {} };
+
+  return {
+    version: 2,
+    project: raw.project || seed.project,
+    members: raw.members,
+    tasks: raw.tasks.map((t) => ({
+      ...t,
+      status: t.status === 'Done' || t.status === 'done' ? 'Done' : 'Not Done',
+      priority: t.priority === 'P0' || t.priority === 'P1' || t.priority === 'P2' ? t.priority : t.priority === 'critical' ? 'P0' : t.priority === 'high' ? 'P1' : 'P2',
+      ownerId: t.ownerId || t.assigneeId || raw.members[0]?.id || 'vyas',
+      category: t.category || 'QA & Bugs',
+      product: t.product || 'Expertz Web',
+      usp: t.usp || 'Institution Desk',
+      client: t.client || 'All Clients',
+      blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy : [],
+      hasOnePageReq: t.hasOnePageReq !== undefined ? Boolean(t.hasOnePageReq) : true,
+      salesBlocker: Boolean(t.salesBlocker),
+    })),
+    requirements: Array.isArray(raw.requirements) ? raw.requirements : seed.requirements,
+    salesItems: Array.isArray(raw.salesItems) ? raw.salesItems : seed.salesItems,
+    schools: Array.isArray(raw.schools) ? raw.schools : seed.schools,
+    routine,
+  };
+}
+
 function loadInitialState() {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createSeedState();
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.members)) {
-      return createSeedState();
-    }
-    if (!Array.isArray(parsed.handoffs)) parsed.handoffs = [];
-    if (!parsed.project) parsed.project = createSeedState().project;
-    return parsed;
+    if (!raw) return normalizeState(createTurtilSeedState());
+    return normalizeState(JSON.parse(raw));
   } catch {
-    return createSeedState();
+    return normalizeState(createTurtilSeedState());
   }
 }
 
@@ -49,7 +79,7 @@ class WorkspaceStore {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
     } catch {
-      // Ignore quota / privacy mode errors gracefully.
+      // Ignore storage quota or private browsing errors gracefully.
     }
     for (const fn of this.listeners) fn(this.state);
   }
@@ -57,10 +87,6 @@ class WorkspaceStore {
   captureUndo(label) {
     this.undoSnapshot = clone(this.state);
     this.undoLabel = label;
-  }
-
-  canUndo() {
-    return Boolean(this.undoSnapshot);
   }
 
   undo() {
@@ -73,50 +99,83 @@ class WorkspaceStore {
     return label;
   }
 
-  nextTaskId() {
-    let maxNum = 100;
-    for (const t of this.state.tasks) {
-      const m = String(t.id).match(/(\d+)$/);
+  nextId(prefix, list, start = 100) {
+    let maxNum = start;
+    for (const item of list) {
+      const m = String(item.id || '').match(/(\d+)$/);
       if (m) maxNum = Math.max(maxNum, Number(m[1]));
     }
-    return `PM-${maxNum + 1}`;
+    return `${prefix}-${String(maxNum + 1).padStart(prefix === 'TRT' ? 3 : 2, '0')}`;
   }
 
-  nextHandoffId() {
-    let maxNum = 0;
-    for (const h of this.state.handoffs) {
-      const m = String(h.id).match(/(\d+)$/);
-      if (m) maxNum = Math.max(maxNum, Number(m[1]));
-    }
-    return `HO-${maxNum + 1}`;
-  }
-
+  /* ---- Sheet 1: Tasks & P0 Log ---- */
   addTask(data) {
-    const id = this.nextTaskId();
+    const id = this.nextId('TRT', this.state.tasks, 100);
     const task = {
       id,
       title: data.title.trim(),
-      workstream: data.workstream || 'Platform',
-      assigneeId: data.assigneeId || this.state.members[0]?.id || '',
-      status: data.status || 'todo',
-      priority: data.priority || 'medium',
-      effortHours: Math.max(1, Number(data.effortHours) || 4),
-      dueDate: data.dueDate || '',
+      category: data.category || 'QA & Bugs',
+      product: data.product || 'Expertz Web',
+      usp: data.usp || 'Institution Desk',
+      client: (data.client || 'All Clients').trim(),
+      ownerId: data.ownerId || this.state.members[0]?.id || 'vyas',
+      priority: data.priority || 'P1',
+      status: data.status === 'Done' ? 'Done' : 'Not Done',
+      reportedAt: data.reportedAt || new Date().toISOString(),
+      completedAt: data.status === 'Done' ? new Date().toISOString() : null,
+      dueDate: data.dueDate || todayISO(),
+      hasOnePageReq: data.hasOnePageReq !== undefined ? Boolean(data.hasOnePageReq) : data.category !== 'Requirements & Design',
+      salesBlocker: Boolean(data.salesBlocker),
       blockedBy: Array.isArray(data.blockedBy) ? [...new Set(data.blockedBy)] : [],
       externalBlocker: data.externalBlocker || null,
       notes: (data.notes || '').trim(),
     };
-    this.state.tasks.push(task);
+    this.state.tasks.unshift(task);
     this.emit();
     return task;
+  }
+
+  bulkAddTasks(linesText, defaults = {}) {
+    const lines = linesText
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+      .filter(Boolean);
+    const created = [];
+    for (const line of lines) {
+      created.push(
+        this.addTask({
+          title: line,
+          category: defaults.category || 'QA & Bugs',
+          product: defaults.product || 'Expertz Web',
+          usp: defaults.usp || 'Institution Desk',
+          priority: defaults.priority || 'P1',
+          ownerId: defaults.ownerId || 'vyas',
+          client: defaults.client || 'All Clients',
+          status: 'Not Done',
+        })
+      );
+    }
+    return created;
   }
 
   updateTask(taskId, patch) {
     const task = this.state.tasks.find((t) => t.id === taskId);
     if (!task) return null;
+    if (patch.status === 'Done' && task.status !== 'Done') {
+      patch.completedAt = new Date().toISOString();
+    } else if (patch.status === 'Not Done' && task.status === 'Done') {
+      patch.completedAt = null;
+    }
     Object.assign(task, patch);
     this.emit();
     return task;
+  }
+
+  toggleTaskStatus(taskId) {
+    const task = this.state.tasks.find((t) => t.id === taskId);
+    if (!task) return null;
+    const next = task.status === 'Done' ? 'Not Done' : 'Done';
+    return this.updateTask(taskId, { status: next });
   }
 
   deleteTask(taskId) {
@@ -129,7 +188,6 @@ class WorkspaceStore {
         t.blockedBy = t.blockedBy.filter((id) => id !== taskId);
       }
     }
-    this.state.handoffs = this.state.handoffs.filter((h) => h.taskId !== taskId);
     this.emit();
     return true;
   }
@@ -143,10 +201,7 @@ class WorkspaceStore {
       return { ok: false, error: `${taskId} already waits on ${blockerId}.` };
     }
     if (wouldCreateCycle(this.state.tasks, taskId, blockerId)) {
-      return {
-        ok: false,
-        error: `Circular dependency blocked: ${blockerId} already depends on ${taskId}.`,
-      };
+      return { ok: false, error: `Circular dependency blocked: ${blockerId} already depends on ${taskId}.` };
     }
     task.blockedBy = [...(task.blockedBy || []), blockerId];
     this.emit();
@@ -169,89 +224,210 @@ class WorkspaceStore {
       this.captureUndo(`Cleared blocker on ${taskId}`);
       task.externalBlocker = null;
     } else {
-      const today = new Date().toISOString().slice(0, 10);
       task.externalBlocker = {
         active: true,
         waitingOn: blockerObj.waitingOn.trim(),
         reason: blockerObj.reason.trim(),
-        since: blockerObj.since || today,
+        since: blockerObj.since || todayISO(),
       };
     }
     this.emit();
     return task;
   }
 
-  addHandoff(data) {
-    const id = this.nextHandoffId();
-    const handoff = {
+  /* ---- Sheet 2: Requirements & Design Gate ---- */
+  addRequirement(data) {
+    const id = this.nextId('REQ', this.state.requirements, 0);
+    const req = {
       id,
-      taskId: data.taskId,
-      fromMemberId: data.fromMemberId,
-      toMemberId: data.toMemberId,
-      status: data.status || 'pending',
-      summary: data.summary.trim(),
-      watchouts: (data.watchouts || '').trim(),
-      link: (data.link || '').trim(),
-      createdAt: new Date().toISOString().slice(0, 10),
-      acceptedAt: null,
+      title: data.title.trim(),
+      product: data.product || 'Expertz Web',
+      usp: data.usp || 'Institution Desk',
+      client: (data.client || 'All Clients').trim(),
+      ownerId: data.ownerId || 'vyas',
+      docUrl: (data.docUrl || '').trim(),
+      summary: (data.summary || '').trim(),
+      onePageDocReady: Boolean(data.onePageDocReady),
+      venuApproved: Boolean(data.venuApproved),
+      taggedKumarAnanya: Boolean(data.taggedKumarAnanya),
+      priorityStatus: (data.priorityStatus || 'Pending').trim(),
+      designStarted: Boolean(data.designStarted),
+      status: 'Not Done',
+      updatedAt: todayISO(),
     };
-    this.state.handoffs.unshift(handoff);
-    if (data.reassignTask && data.toMemberId) {
-      const task = this.state.tasks.find((t) => t.id === data.taskId);
-      if (task) task.assigneeId = data.toMemberId;
-    }
+    this.state.requirements.unshift(req);
     this.emit();
-    return handoff;
+    return req;
   }
 
-  updateHandoffStatus(handoffId, status) {
-    const h = this.state.handoffs.find((x) => x.id === handoffId);
-    if (!h) return null;
-    h.status = status;
-    if (status === 'accepted') {
-      h.acceptedAt = new Date().toISOString().slice(0, 10);
-    }
+  updateRequirement(reqId, patch) {
+    const req = this.state.requirements.find((r) => r.id === reqId);
+    if (!req) return null;
+    Object.assign(req, patch, { updatedAt: todayISO() });
     this.emit();
-    return h;
+    return req;
   }
 
-  deleteHandoff(handoffId) {
-    this.captureUndo('Deleted handoff note');
-    this.state.handoffs = this.state.handoffs.filter((h) => h.id !== handoffId);
+  deleteRequirement(reqId) {
+    this.captureUndo(`Deleted ${reqId}`);
+    this.state.requirements = this.state.requirements.filter((r) => r.id !== reqId);
     this.emit();
   }
 
-  updateMemberCapacity(memberId, capacityHours) {
-    const m = this.state.members.find((x) => x.id === memberId);
-    if (!m) return null;
-    m.capacityHours = Math.max(4, Math.min(80, Number(capacityHours) || 32));
+  /* ---- Sheet 3: Sales Blockers & Onboarding Dates ---- */
+  addSalesItem(data) {
+    const id = this.nextId('SLS', this.state.salesItems, 0);
+    const item = {
+      id,
+      client: data.client.trim(),
+      onboardingDate: data.onboardingDate || todayISO(),
+      feature: data.feature.trim(),
+      product: data.product || 'Expertz Web',
+      usp: data.usp || 'Admissions',
+      featureSupported: data.featureSupported || 'No',
+      ownerId: data.ownerId || 'vyas',
+      status: 'Not Done',
+      notes: (data.notes || '').trim(),
+    };
+    this.state.salesItems.unshift(item);
     this.emit();
-    return m;
+    return item;
   }
 
+  updateSalesItem(id, patch) {
+    const item = this.state.salesItems.find((s) => s.id === id);
+    if (!item) return null;
+    Object.assign(item, patch);
+    this.emit();
+    return item;
+  }
+
+  deleteSalesItem(id) {
+    this.captureUndo(`Deleted ${id}`);
+    this.state.salesItems = this.state.salesItems.filter((s) => s.id !== id);
+    this.emit();
+  }
+
+  promoteSalesToP0(salesId) {
+    const item = this.state.salesItems.find((s) => s.id === salesId);
+    if (!item) return null;
+    return this.addTask({
+      title: `[Sales Blocker] ${item.client}: ${item.feature}`,
+      category: 'Clients & Sales',
+      product: item.product,
+      usp: item.usp,
+      client: item.client,
+      ownerId: item.ownerId,
+      priority: 'P0',
+      status: 'Not Done',
+      dueDate: item.onboardingDate,
+      salesBlocker: true,
+      hasOnePageReq: true,
+      notes: `Promoted from ${item.id}. Feature supported: ${item.featureSupported}. Onboarding date: ${item.onboardingDate}. ${item.notes || ''}`.trim(),
+    });
+  }
+
+  /* ---- Sheet 4: Client & School Usage ---- */
+  addSchool(data) {
+    const id = this.nextId('SCH', this.state.schools, 0);
+    const school = {
+      id,
+      client: data.client.trim(),
+      schoolName: data.schoolName.trim(),
+      activeApps: Array.isArray(data.activeApps) ? data.activeApps : ['Expertz Web'],
+      activeUsps: Array.isArray(data.activeUsps) ? data.activeUsps : ['Admissions'],
+      health: data.health || 'Active',
+      lastUpdated: todayISO(),
+      notes: (data.notes || '').trim(),
+    };
+    this.state.schools.unshift(school);
+    this.emit();
+    return school;
+  }
+
+  updateSchool(id, patch) {
+    const sc = this.state.schools.find((s) => s.id === id);
+    if (!sc) return null;
+    Object.assign(sc, patch, { lastUpdated: todayISO() });
+    this.emit();
+    return sc;
+  }
+
+  toggleSchoolApp(id, appName) {
+    const sc = this.state.schools.find((s) => s.id === id);
+    if (!sc) return null;
+    const set = new Set(sc.activeApps || []);
+    if (set.has(appName)) set.delete(appName);
+    else set.add(appName);
+    sc.activeApps = [...set];
+    sc.lastUpdated = todayISO();
+    this.emit();
+    return sc;
+  }
+
+  toggleSchoolUsp(id, uspName) {
+    const sc = this.state.schools.find((s) => s.id === id);
+    if (!sc) return null;
+    const set = new Set(sc.activeUsps || []);
+    if (set.has(uspName)) set.delete(uspName);
+    else set.add(uspName);
+    sc.activeUsps = [...set];
+    sc.lastUpdated = todayISO();
+    this.emit();
+    return sc;
+  }
+
+  deleteSchool(id) {
+    this.captureUndo(`Removed ${id}`);
+    this.state.schools = this.state.schools.filter((s) => s.id !== id);
+    this.emit();
+  }
+
+  /* ---- Team & Roles ---- */
   addMember(data) {
     const name = data.name.trim();
-    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `member-${Date.now()}`;
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `m-${Date.now()}`;
     let id = slug;
     let n = 2;
-    while (this.state.members.some((m) => m.id === id)) {
-      id = `${slug}-${n++}`;
-    }
+    while (this.state.members.some((m) => m.id === id)) id = `${slug}-${n++}`;
     const parts = name.split(/\s+/).filter(Boolean);
     const initials = (parts.length >= 2 ? parts[0][0] + parts[parts.length - 1][0] : name.slice(0, 2)).toUpperCase();
-    const palette = ['#0F5C6E', '#156E4A', '#B45309', '#475569', '#9F1239', '#1D4ED8'];
+    const palette = ['#0F5C6E', '#156E4A', '#B45309', '#475569', '#9F1239', '#1D4ED8', '#6D28D9'];
     const member = {
       id,
       name,
-      role: (data.role || 'Contributor').trim(),
-      team: (data.team || 'Product').trim(),
+      role: (data.role || 'Developer').trim(),
+      team: (data.team || 'Engineering').trim(),
+      area: (data.area || '').trim(),
       initials,
       color: palette[this.state.members.length % palette.length],
-      capacityHours: Math.max(4, Math.min(80, Number(data.capacityHours) || 32)),
+      capacityHours: 36,
     };
     this.state.members.push(member);
     this.emit();
     return member;
+  }
+
+  updateMember(memberId, patch) {
+    const m = this.state.members.find((x) => x.id === memberId);
+    if (!m) return null;
+    Object.assign(m, patch);
+    if (patch.name) {
+      const parts = m.name.trim().split(/\s+/).filter(Boolean);
+      m.initials = (parts.length >= 2 ? parts[0][0] + parts[parts.length - 1][0] : m.name.slice(0, 2)).toUpperCase();
+    }
+    this.emit();
+    return m;
+  }
+
+  /* ---- Daily Checkpoints (9:30 / 11:30 / 1:30 / 4:00 / 6:00 IST) ---- */
+  toggleCheckpoint(cpId) {
+    const istDate = getISTMinutesNow().dateKey;
+    if (!this.state.routine || this.state.routine.dateKey !== istDate) {
+      this.state.routine = { dateKey: istDate, checked: {} };
+    }
+    this.state.routine.checked[cpId] = !this.state.routine.checked[cpId];
+    this.emit();
   }
 
   exportJSON() {
@@ -261,22 +437,16 @@ class WorkspaceStore {
   importJSON(rawText) {
     const parsed = JSON.parse(rawText);
     if (!parsed || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.members)) {
-      throw new Error('JSON file must include "tasks" and "members" arrays.');
+      throw new Error('JSON must include "tasks" and "members" arrays.');
     }
     this.captureUndo('Imported workspace JSON');
-    this.state = {
-      version: 1,
-      project: parsed.project || createSeedState().project,
-      members: parsed.members,
-      tasks: parsed.tasks,
-      handoffs: Array.isArray(parsed.handoffs) ? parsed.handoffs : [],
-    };
+    this.state = normalizeState(parsed);
     this.emit();
   }
 
   resetDemo() {
-    this.captureUndo('Reset to demo workspace');
-    this.state = createSeedState();
+    this.captureUndo('Reset to Turtil sample data');
+    this.state = normalizeState(createTurtilSeedState());
     this.emit();
   }
 }

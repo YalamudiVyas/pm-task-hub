@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  P0_SLA_MS,
+  DAILY_CHECKPOINTS,
+  getP0TimerState,
+  getTaskFlags,
+  getRequirementFlags,
+  getSalesBlockerFlags,
+  getSchoolUsageFlags,
+  buildP0EscalationText,
+  buildSathwikDailyReport,
+  buildTeamsTagMessage,
+  toCSV,
+} from '../js/turtil-rules.js';
+
+test('DAILY_CHECKPOINTS contains all 5 fixed times including 4:00 PM', () => {
+  assert.deepEqual(
+    DAILY_CHECKPOINTS.map((c) => c.time),
+    ['09:30', '11:30', '13:30', '16:00', '18:00']
+  );
+});
+
+test('getP0TimerState handles ok, warn (<30m), breached (>2h), and resolved states', () => {
+  const base = Date.parse('2026-12-22T10:00:00Z');
+  const task = { id: 'TRT-1', priority: 'P0', status: 'Not Done', reportedAt: new Date(base).toISOString() };
+
+  const ok = getP0TimerState(task, base + 45 * 60000);
+  assert.equal(ok.level, 'ok');
+  assert.equal(ok.shouldEscalate, false);
+
+  const warn = getP0TimerState(task, base + 100 * 60000);
+  assert.equal(warn.level, 'warn');
+  assert.equal(warn.shouldEscalate, false);
+
+  const breached = getP0TimerState(task, base + P0_SLA_MS + 10 * 60000);
+  assert.equal(breached.level, 'breached');
+  assert.equal(breached.shouldEscalate, true);
+  assert.match(breached.label, /BREACHED/);
+
+  const doneTask = { ...task, status: 'Done', completedAt: new Date(base + 30 * 60000).toISOString() };
+  assert.equal(getP0TimerState(doneTask, base + P0_SLA_MS * 2).level, 'resolved');
+});
+
+test('automatic flags catch breached P0s, missing 1-page reqs, sales blockers, and stale schools', () => {
+  const now = new Date('2026-12-22T13:00:00Z');
+  const p0Flags = getTaskFlags(
+    { id: 'T1', priority: 'P0', status: 'Not Done', category: 'Onboarding Agent P0', reportedAt: '2026-12-22T10:00:00Z', salesBlocker: true },
+    now
+  );
+  assert.ok(p0Flags.some((f) => f.code === 'ESCALATE_SATHWIK'));
+  assert.ok(p0Flags.some((f) => f.code === 'SALES_BLOCKER'));
+
+  const reqFlags = getRequirementFlags({ status: 'Not Done', onePageDocReady: false, designStarted: true });
+  assert.ok(reqFlags.some((f) => f.code === 'REQ_MISSING'));
+  assert.ok(reqFlags.some((f) => f.code === 'RULE_VIOLATION'));
+
+  const tagFlags = getRequirementFlags({ status: 'Not Done', onePageDocReady: true, venuApproved: true, taggedKumarAnanya: false });
+  assert.ok(tagFlags.some((f) => f.code === 'TAG_INTERNAL'));
+
+  const salesFlags = getSalesBlockerFlags(
+    { status: 'Not Done', onboardingDate: '2026-12-25', featureSupported: 'No' },
+    now
+  );
+  assert.ok(salesFlags.some((f) => f.code === 'SALES_P0_BLOCKER'));
+
+  const schoolFlags = getSchoolUsageFlags(
+    { lastUpdated: '2026-12-21', activeUsps: ['Admissions'], health: 'Blocked' },
+    '2026-12-22'
+  );
+  assert.ok(schoolFlags.some((f) => f.code === 'MISSING_TODAY'));
+  assert.ok(schoolFlags.some((f) => f.code === 'LOW_USP'));
+  assert.ok(schoolFlags.some((f) => f.code === 'SCHOOL_BLOCKED'));
+});
+
+test('Report to Sathwik and Teams @Kumar @Ananya tag format correctly', () => {
+  const state = {
+    members: [{ id: 'dev', name: 'Arun' }],
+    tasks: [{ id: 'TRT-1', title: 'CSV crash', product: 'Onboarding Agent', usp: 'Onboarding Agent', category: 'Onboarding Agent P0', client: 'DPS', ownerId: 'dev', priority: 'P0', status: 'Not Done', reportedAt: '2026-12-22T09:00:00Z' }],
+    salesItems: [{ id: 'SLS-1', client: 'DPS', feature: 'Bulk CSV', product: 'Onboarding Agent', usp: 'Onboarding Agent', featureSupported: 'No', onboardingDate: '2026-12-24', ownerId: 'dev', status: 'Not Done' }],
+    schools: [{ id: 'SCH-1', client: 'DPS', schoolName: 'Main', activeApps: ['Expertz Web'], activeUsps: ['Admissions'], health: 'Active', lastUpdated: '2026-12-22', notes: 'OK' }],
+    requirements: [{ id: 'REQ-1', title: 'Retry CSV', product: 'Onboarding Agent', usp: 'Onboarding Agent', client: 'DPS', onePageDocReady: true, venuApproved: true, taggedKumarAnanya: false, status: 'Not Done' }],
+  };
+
+  const report = buildSathwikDailyReport(state, new Date('2026-12-22T12:00:00Z'));
+  assert.match(report, /Turtil Daily Ops & Usage Report/);
+  assert.match(report, /ESCALATE/);
+  assert.match(report, /Client: DPS \(1 school\)/);
+  assert.match(report, /Ready to tag Kumar & Ananya/);
+
+  const single = buildP0EscalationText(state.tasks[0], state.members, Date.parse('2026-12-22T12:00:00Z'));
+  assert.match(single, /P0 Update for Sathwik/);
+  assert.match(single, /Exceeded 2-hour SLA/);
+
+  const tag = buildTeamsTagMessage(state.requirements[0]);
+  assert.match(tag, /@Kumar @Ananya/);
+  assert.match(tag, /Venu has approved/);
+});
+
+test('toCSV escapes commas and quotes properly', () => {
+  const csv = toCSV(['A', 'B'], [['hello, "world"', 'plain']]);
+  assert.equal(csv, 'A,B\n"hello, ""world""",plain');
+});

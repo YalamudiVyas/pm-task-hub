@@ -1,0 +1,429 @@
+/**
+ * Pure coordination rules, automatic flags, 2-hour P0 SLA timers,
+ * IST daily checkpoints, and Sathwik/Teams message builders for
+ * Vyas Y's Turtil Release, QA & Coordination Hub.
+ * Works identically in the browser and Node's built-in test runner.
+ */
+
+export const PRODUCTS = [
+  'Expertz Web',
+  'Expertz App',
+  'Parentz',
+  'Driverz',
+  'Onboarding Agent',
+  'Nexus',
+  'Turtil Intelligence',
+];
+
+export const USPS = [
+  'Admissions',
+  'Institution Desk',
+  'Analytics',
+  'Content / Branding Page',
+  'Onboarding Agent',
+];
+
+export const TASK_CATEGORIES = [
+  'Onboarding Agent P0',
+  'Clients & Sales',
+  'Driverz / Transport',
+  'Requirements & Design',
+  'QA & Bugs',
+];
+
+export const DAILY_CHECKPOINTS = [
+  { id: 'cp-0930', time: '09:30', label: '9:30 AM', phase: 'Start of Day', title: 'Review overnight P0s, morning standup & check Sales onboarding blockers' },
+  { id: 'cp-1130', time: '11:30', label: '11:30 AM', phase: 'Mid-Morning', title: 'Follow up on Venu approvals & tag @Kumar / @Ananya in Product Internal chat' },
+  { id: 'cp-1330', time: '13:30', label: '1:30 PM', phase: 'Mid-Day', title: 'Audit active P0 timers (<2h SLA), Driverz/QA tickets & dev progress' },
+  { id: 'cp-1600', time: '16:00', label: '4:00 PM', phase: 'Afternoon Sync', title: 'Verify onboarding-agent status, design readiness & client demos' },
+  { id: 'cp-1800', time: '18:00', label: '6:00 PM', phase: 'End of Day', title: 'Update per-client school usage across all apps & send Report to Sathwik' },
+];
+
+export const P0_SLA_MS = 2 * 60 * 60 * 1000; // 2 hours
+export const P0_WARN_MS = 90 * 60 * 1000; // 1h 30m (30 min left)
+
+/**
+ * Formats milliseconds into HH:MM:SS or Xh Ym compact text.
+ */
+export function formatDuration(ms, compact = false) {
+  const abs = Math.max(0, Math.floor(Math.abs(ms) / 1000));
+  const h = Math.floor(abs / 3600);
+  const m = Math.floor((abs % 3600) / 60);
+  const s = abs % 60;
+  if (compact) {
+    if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+    return `${m}m ${String(s).padStart(2, '0')}s`;
+  }
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Returns today's date string in YYYY-MM-DD (local time or IST helper).
+ */
+export function todayISO(now = new Date()) {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function daysUntilDate(dateStr, now = new Date()) {
+  if (!dateStr) return null;
+  const target = new Date(dateStr.length === 10 ? `${dateStr}T00:00:00` : dateStr);
+  if (Number.isNaN(target.getTime())) return null;
+  const ref = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const tDay = new Date(target.getFullYear(), target.getMonth(), target.getDate());
+  return Math.round((tDay.getTime() - ref.getTime()) / 86400000);
+}
+
+/**
+ * Computes current IST time (UTC+5:30) hours and minutes.
+ */
+export function getISTMinutesNow(now = new Date()) {
+  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+  const ist = new Date(utcMs + 5.5 * 3600000);
+  return {
+    totalMinutes: ist.getHours() * 60 + ist.getMinutes(),
+    label: ist.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }),
+    dateKey: `${ist.getFullYear()}-${String(ist.getMonth() + 1).padStart(2, '0')}-${String(ist.getDate()).padStart(2, '0')}`,
+  };
+}
+
+/**
+ * Returns which daily checkpoint is active/next based on IST time.
+ */
+export function getNextCheckpointId(now = new Date()) {
+  const { totalMinutes } = getISTMinutesNow(now);
+  for (const cp of DAILY_CHECKPOINTS) {
+    const [hh, mm] = cp.time.split(':').map(Number);
+    if (totalMinutes <= hh * 60 + mm + 20) return cp.id;
+  }
+  return DAILY_CHECKPOINTS[DAILY_CHECKPOINTS.length - 1].id;
+}
+
+/**
+ * Computes the 2-hour P0 SLA timer state for a task.
+ */
+export function getP0TimerState(task, now = Date.now()) {
+  if (!task || task.priority !== 'P0') return null;
+  const startMs = new Date(task.reportedAt || task.createdAt || now).getTime();
+  if (Number.isNaN(startMs)) return null;
+
+  if (task.status === 'Done') {
+    const endMs = task.completedAt ? new Date(task.completedAt).getTime() : startMs;
+    const elapsedMs = Math.max(0, endMs - startMs);
+    return {
+      elapsedMs,
+      remainingMs: 0,
+      overByMs: Math.max(0, elapsedMs - P0_SLA_MS),
+      level: 'resolved',
+      shouldEscalate: false,
+      label: `Closed in ${formatDuration(elapsedMs, true)}`,
+      shortTimer: formatDuration(elapsedMs, false),
+    };
+  }
+
+  const elapsedMs = Math.max(0, now - startMs);
+  const remainingMs = P0_SLA_MS - elapsedMs;
+  const overByMs = Math.max(0, elapsedMs - P0_SLA_MS);
+
+  let level = 'ok';
+  let label = `${formatDuration(remainingMs, true)} left`;
+  if (elapsedMs >= P0_SLA_MS) {
+    level = 'breached';
+    label = `BREACHED +${formatDuration(overByMs, true)}`;
+  } else if (elapsedMs >= P0_WARN_MS) {
+    level = 'warn';
+    label = `${formatDuration(remainingMs, true)} left`;
+  }
+
+  return {
+    elapsedMs,
+    remainingMs,
+    overByMs,
+    level,
+    shouldEscalate: elapsedMs >= P0_SLA_MS,
+    label,
+    shortTimer: formatDuration(elapsedMs, false),
+  };
+}
+
+/**
+ * Automatic flags for Tasks & P0 Log rows.
+ */
+export function getTaskFlags(task, now = new Date()) {
+  const flags = [];
+  if (task.status === 'Done') return flags;
+
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+
+  if (task.priority === 'P0') {
+    const timer = getP0TimerState(task, nowMs);
+    if (timer?.level === 'breached') {
+      flags.push({ kind: 'risk', code: 'ESCALATE_SATHWIK', label: 'ESCALATE > 2h' });
+    } else if (timer?.level === 'warn') {
+      flags.push({ kind: 'warn', code: 'SLA_WARN', label: 'SLA < 30m' });
+    }
+  }
+
+  if (task.category === 'Requirements & Design' && !task.hasOnePageReq) {
+    flags.push({ kind: 'warn', code: 'REQ_MISSING', label: '1-Page Req Missing' });
+  }
+
+  if (task.salesBlocker) {
+    flags.push({ kind: 'risk', code: 'SALES_BLOCKER', label: 'Sales Blocker' });
+  }
+
+  if (task.externalBlocker?.active) {
+    flags.push({ kind: 'risk', code: 'BLOCKED', label: `Blocked: ${task.externalBlocker.waitingOn}` });
+  }
+
+  const dueDelta = daysUntilDate(task.dueDate, now instanceof Date ? now : new Date(nowMs));
+  if (dueDelta !== null && dueDelta < 0) {
+    flags.push({ kind: 'risk', code: 'OVERDUE', label: `${Math.abs(dueDelta)}d overdue` });
+  } else if (dueDelta === 0) {
+    flags.push({ kind: 'warn', code: 'DUE_TODAY', label: 'Due Today' });
+  }
+
+  return flags;
+}
+
+/**
+ * Automatic flags for Sheet 2: Requirements & Design Gate.
+ */
+export function getRequirementFlags(req) {
+  const flags = [];
+  if (req.status === 'Done') return flags;
+
+  if (!req.onePageDocReady) {
+    flags.push({ kind: 'risk', code: 'REQ_MISSING', label: 'No 1-Page Req Yet' });
+  } else if (!req.venuApproved) {
+    flags.push({ kind: 'warn', code: 'AWAITING_VENU', label: 'Awaiting Venu Approval' });
+  } else if (!req.taggedKumarAnanya) {
+    flags.push({ kind: 'teal', code: 'TAG_INTERNAL', label: 'Tag Kumar & Ananya' });
+  } else if (!req.priorityStatus || req.priorityStatus === 'Pending') {
+    flags.push({ kind: 'warn', code: 'FOLLOW_UP', label: 'Follow Up Priority' });
+  }
+
+  if (req.designStarted && !req.onePageDocReady) {
+    flags.push({ kind: 'risk', code: 'RULE_VIOLATION', label: 'Design Before Req!' });
+  }
+
+  return flags;
+}
+
+/**
+ * Automatic flags for Sheet 3: Sales Blockers & Onboarding Dates.
+ */
+export function getSalesBlockerFlags(item, now = new Date()) {
+  const flags = [];
+  if (item.status === 'Done') return flags;
+
+  const isUnsupported = item.featureSupported === 'No' || item.featureSupported === 'Partial';
+  const days = daysUntilDate(item.onboardingDate, now);
+
+  if (item.onboardingDate && isUnsupported) {
+    flags.push({ kind: 'risk', code: 'SALES_P0_BLOCKER', label: 'Sales Onboarding Blocker' });
+  }
+
+  if (days !== null && days < 0) {
+    flags.push({ kind: 'risk', code: 'OVERDUE_ONBOARD', label: `${Math.abs(days)}d past target` });
+  } else if (days !== null && days <= 7 && isUnsupported) {
+    flags.push({ kind: 'risk', code: 'URGENT_7D', label: `Onboarding in ${days}d` });
+  } else if (days !== null && days <= 7) {
+    flags.push({ kind: 'warn', code: 'SOON_7D', label: `In ${days}d` });
+  }
+
+  return flags;
+}
+
+/**
+ * Automatic flags for Sheet 4: School Usage & Daily Report.
+ */
+export function getSchoolUsageFlags(school, todayStr = todayISO()) {
+  const flags = [];
+  if (school.lastUpdated !== todayStr) {
+    flags.push({ kind: 'warn', code: 'MISSING_TODAY', label: 'Not Updated Today' });
+  }
+  const activeUspCount = Array.isArray(school.activeUsps) ? school.activeUsps.length : 0;
+  if (activeUspCount < 3) {
+    flags.push({ kind: 'warn', code: 'LOW_USP', label: `${activeUspCount}/5 USPs` });
+  }
+  if (school.health === 'Blocked') {
+    flags.push({ kind: 'risk', code: 'SCHOOL_BLOCKED', label: 'Blocked' });
+  } else if (school.health === 'Low Usage') {
+    flags.push({ kind: 'warn', code: 'LOW_USAGE', label: 'Low Usage' });
+  }
+  return flags;
+}
+
+/**
+ * Generates the one-click "Report to Sathwik" escalation text for a single P0 or blocker task.
+ */
+export function buildP0EscalationText(task, members = [], now = Date.now()) {
+  const owner = members.find((m) => m.id === task.ownerId)?.name || 'Unassigned';
+  const timer = getP0TimerState(task, now);
+  const lines = [
+    `*P0 Update for Sathwik — ${task.id}*`,
+    `Issue: ${task.title}`,
+    `Product: ${task.product} (${task.usp || 'General'}) | Category: ${task.category}`,
+    task.client ? `Client / School: ${task.client}` : null,
+    `Owner: ${owner} | Status: ${task.status}`,
+    timer ? `Timer (2h SLA): ${formatDuration(timer.elapsedMs, true)} elapsed — ${timer.label}` : null,
+    task.externalBlocker?.active
+      ? `Blocker: Waiting on ${task.externalBlocker.waitingOn} (${task.externalBlocker.reason})`
+      : null,
+    task.notes ? `Next Action / Notes: ${task.notes}` : null,
+    timer?.shouldEscalate
+      ? `Escalation: Exceeded 2-hour SLA. Need immediate direction/unblocking.`
+      : `Action: Tracking closely within 2-hour SLA.`,
+  ].filter(Boolean);
+
+  return lines.join('\n');
+}
+
+/**
+ * Generates the full Daily "Report to Sathwik" message covering:
+ * - Active P0s & SLA timers (>2h escalations)
+ * - Sales onboarding blockers
+ * - Per-client usage across ALL schools, apps & 5 USPs
+ * - Binary Done / Not Done summary
+ * - Requirements awaiting Venu / Kumar & Ananya
+ */
+export function buildSathwikDailyReport(state, now = new Date()) {
+  const nowMs = now.getTime();
+  const dateStr = todayISO(now);
+  const byMember = new Map(state.members.map((m) => [m.id, m]));
+
+  const openTasks = state.tasks.filter((t) => t.status === 'Not Done');
+  const doneTasks = state.tasks.filter((t) => t.status === 'Done');
+  const openP0s = openTasks.filter((t) => t.priority === 'P0');
+  const breachedP0s = openP0s.filter((t) => getP0TimerState(t, nowMs)?.shouldEscalate);
+  const activeSalesBlockers = state.salesItems.filter(
+    (s) => s.status === 'Not Done' && (s.featureSupported === 'No' || s.featureSupported === 'Partial') && s.onboardingDate
+  );
+  const pendingReqs = state.requirements.filter((r) => r.status === 'Not Done');
+
+  const lines = [
+    `*Turtil Daily Ops & Usage Report — ${dateStr}*`,
+    `Reported by: Vyas Y (Release, QA & Sales Coordinator)`,
+    `Overall Tasks: ${doneTasks.length} Done | ${openTasks.length} Not Done`,
+    `Open P0s: ${openP0s.length} (${breachedP0s.length} escalated >2h) | Sales Blockers: ${activeSalesBlockers.length} | Open Reqs: ${pendingReqs.length}`,
+    '',
+    `*1. P0s & SLA Status (2h rule)*`,
+  ];
+
+  if (openP0s.length === 0) {
+    lines.push('- No open P0 issues.');
+  } else {
+    for (const t of openP0s) {
+      const timer = getP0TimerState(t, nowMs);
+      const owner = byMember.get(t.ownerId)?.name || 'Unassigned';
+      lines.push(
+        `- [${timer.shouldEscalate ? 'ESCALATE' : 'ACTIVE'}] ${t.id}: ${t.title} (${t.product}, ${t.client || 'All'}) — ${formatDuration(timer.elapsedMs, true)} elapsed | Owner: ${owner}`
+      );
+    }
+  }
+
+  lines.push('', `*2. Sales Onboarding Blockers*`);
+  if (activeSalesBlockers.length === 0) {
+    lines.push('- No unsupported feature blockers against onboarding dates.');
+  } else {
+    for (const s of activeSalesBlockers) {
+      const owner = byMember.get(s.ownerId)?.name || 'Unassigned';
+      lines.push(
+        `- ${s.client}: "${s.feature}" (${s.product} / ${s.usp}) — Supported: ${s.featureSupported} | Onboarding: ${s.onboardingDate} | Owner: ${owner}`
+      );
+    }
+  }
+
+  lines.push('', `*3. Client & School Usage (All Apps + 5 USPs)*`);
+  const byClient = new Map();
+  for (const school of state.schools) {
+    const key = school.client || 'Other';
+    if (!byClient.has(key)) byClient.set(key, []);
+    byClient.get(key).push(school);
+  }
+  for (const [client, schools] of byClient.entries()) {
+    lines.push(`Client: ${client} (${schools.length} school${schools.length === 1 ? '' : 's'})`);
+    for (const sc of schools) {
+      const apps = (sc.activeApps || []).join(', ') || 'None active';
+      const uspCount = (sc.activeUsps || []).length;
+      const missingTag = sc.lastUpdated === dateStr ? '' : ' [Not updated today]';
+      lines.push(
+        `  - ${sc.schoolName} [${sc.health}]${missingTag}: Apps(${apps}) | USPs ${uspCount}/5${sc.notes ? ` — ${sc.notes}` : ''}`
+      );
+    }
+  }
+
+  lines.push('', `*4. Requirements & Design Follow-ups*`);
+  if (pendingReqs.length === 0) {
+    lines.push('- All requirements closed.');
+  } else {
+    for (const r of pendingReqs) {
+      const stage = !r.onePageDocReady
+        ? 'Needs 1-page req'
+        : !r.venuApproved
+        ? 'Awaiting Venu approval'
+        : !r.taggedKumarAnanya
+        ? 'Ready to tag Kumar & Ananya'
+        : `Priority: ${r.priorityStatus || 'Pending'}`;
+      lines.push(`- ${r.id}: ${r.title} (${r.product}) — ${stage}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Generates the exact Teams Product Internal chat message tagging Kumar & Ananya
+ * once Venu has approved a one-page requirement.
+ */
+export function buildTeamsTagMessage(req) {
+  const linkLine = req.docUrl ? `One-page doc: ${req.docUrl}` : 'One-page doc: [attach link]';
+  return [
+    `Hi @Kumar @Ananya — Venu has approved the one-page requirement in Teams for:`,
+    `**${req.id}: ${req.title}**`,
+    `Product: ${req.product} | USP: ${req.usp} | Target Client: ${req.client || 'All'}`,
+    linkLine,
+    req.summary ? `Scope: ${req.summary}` : null,
+    `Could you please confirm the **priority status**, owner, and expected delivery timeline?`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Generates a concise 9:30 AM morning kick-off reminder briefing.
+ */
+export function buildMorningBriefing(state, now = new Date()) {
+  const openTasks = state.tasks.filter((t) => t.status === 'Not Done');
+  const openP0s = openTasks.filter((t) => t.priority === 'P0');
+  const needVenu = state.requirements.filter((r) => r.status === 'Not Done' && r.onePageDocReady && !r.venuApproved);
+  const needTag = state.requirements.filter((r) => r.status === 'Not Done' && r.venuApproved && !r.taggedKumarAnanya);
+  const salesBlockers = state.salesItems.filter((s) => s.status === 'Not Done' && s.featureSupported !== 'Yes');
+
+  return [
+    `*Good morning Vyas — 9:30 AM Turtil Check-in (${todayISO(now)})*`,
+    `- Open P0s to watch (2h SLA): ${openP0s.length}`,
+    `- Total Not Done tasks: ${openTasks.length}`,
+    `- Sales onboarding risks: ${salesBlockers.length}`,
+    `- Reqs awaiting Venu approval: ${needVenu.length} | Ready to tag Kumar & Ananya: ${needTag.length}`,
+    `- Fixed checkpoints today: 9:30 AM · 11:30 AM · 1:30 PM · 4:00 PM · 6:00 PM (Report to Sathwik)`,
+  ].join('\n');
+}
+
+/**
+ * Escapes and serializes rows to CSV for instant Google Sheets import.
+ */
+export function toCSV(headers, rows) {
+  const escCell = (val) => {
+    const s = String(val ?? '');
+    if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  return [
+    headers.map(escCell).join(','),
+    ...rows.map((r) => r.map(escCell).join(',')),
+  ].join('\n');
+}

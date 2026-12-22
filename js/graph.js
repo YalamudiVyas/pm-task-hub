@@ -121,18 +121,19 @@ export function analyzeGraph(tasks, refDate = new Date()) {
 
   for (const task of tasks) {
     const upstreamIds = (task.blockedBy || []).filter((id) => byId.has(id));
-    const openUpstreamIds = upstreamIds.filter((id) => byId.get(id).status !== 'done');
+    const isTaskDone = (t) => t?.status === 'Done' || t?.status === 'done';
+    const openUpstreamIds = upstreamIds.filter((id) => !isTaskDone(byId.get(id)));
     const directDownstreamIds = dependentsMap.get(task.id) || [];
-    const openDirectDownstreamIds = directDownstreamIds.filter((id) => byId.get(id).status !== 'done');
+    const openDirectDownstreamIds = directDownstreamIds.filter((id) => !isTaskDone(byId.get(id)));
     const transitiveDownstream = getDownstreamChain(tasks, task.id, dependentsMap);
     const openTransitiveDownstreamIds = [...transitiveDownstream].filter(
-      (id) => byId.get(id).status !== 'done'
+      (id) => !isTaskDone(byId.get(id))
     );
 
     const hasExternalBlocker = Boolean(task.externalBlocker?.active);
     const dueDelta = daysUntil(task.dueDate, refDate);
-    const isOverdue = task.status !== 'done' && dueDelta !== null && dueDelta < 0;
-    const isDueSoon = task.status !== 'done' && dueDelta !== null && dueDelta >= 0 && dueDelta <= 2;
+    const isOverdue = !isTaskDone(task) && dueDelta !== null && dueDelta < 0;
+    const isDueSoon = !isTaskDone(task) && dueDelta !== null && dueDelta >= 0 && dueDelta <= 2;
 
     const hasOverdueUpstream = openUpstreamIds.some((id) => {
       const up = byId.get(id);
@@ -141,7 +142,7 @@ export function analyzeGraph(tasks, refDate = new Date()) {
     });
 
     let gateState = 'ready';
-    if (task.status === 'done') {
+    if (isTaskDone(task)) {
       gateState = 'done';
     } else if (hasExternalBlocker) {
       gateState = 'blocked';
@@ -151,7 +152,7 @@ export function analyzeGraph(tasks, refDate = new Date()) {
       gateState = 'ready';
     }
 
-    const unlockImpact = task.status === 'done' ? 0 : openTransitiveDownstreamIds.length;
+    const unlockImpact = isTaskDone(task) ? 0 : openTransitiveDownstreamIds.length;
     const blockedAgeDays = hasExternalBlocker
       ? daysSince(task.externalBlocker.since, refDate)
       : 0;
@@ -181,14 +182,14 @@ export function analyzeGraph(tasks, refDate = new Date()) {
  */
 export function getTopBottlenecks(tasks, meta, limit = 6) {
   return tasks
-    .filter((t) => t.status !== 'done')
+    .filter((t) => t.status !== 'done' && t.status !== 'Done')
     .map((task) => {
       const m = meta.get(task.id);
       const score =
         m.unlockImpact * 10 +
         (m.hasExternalBlocker ? 14 : 0) +
         (m.isOverdue ? 8 : 0) +
-        (task.priority === 'critical' ? 6 : task.priority === 'high' ? 3 : 0);
+        (task.priority === 'critical' || task.priority === 'P0' ? 6 : task.priority === 'high' || task.priority === 'P1' ? 3 : 0);
       return { task, meta: m, score };
     })
     .filter((item) => item.meta.unlockImpact > 0 || item.meta.hasExternalBlocker)
@@ -239,7 +240,7 @@ export function computeGraphLayout(tasks, options = {}) {
     columns.get(col).push(t);
   }
 
-  const priorityRank = { critical: 0, high: 1, medium: 2, low: 3 };
+  const priorityRank = { P0: 0, critical: 0, P1: 1, high: 1, P2: 2, medium: 2, low: 3 };
   const maxCol = columns.size > 0 ? Math.max(...columns.keys()) : 0;
 
   let maxRows = 1;

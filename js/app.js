@@ -1,57 +1,67 @@
 import { store } from './store.js';
 import {
-  analyzeGraph,
-  calculateTeamWorkload,
-  buildCoordinationDigest,
-  buildNudgeMessage,
-  daysUntil,
-} from './graph.js';
-import { esc, copyText, PRIORITY_LABELS, STATUS_LABELS } from './ui.js';
-import { renderOverview } from './views/overview.js';
-import { renderDepMap } from './views/dep-map.js';
-import { renderTasksView } from './views/tasks.js';
-import { renderTeamView } from './views/team.js';
-import { renderHandoffsView } from './views/handoffs.js';
+  PRODUCTS,
+  USPS,
+  TASK_CATEGORIES,
+  DAILY_CHECKPOINTS,
+  getISTMinutesNow,
+  getP0TimerState,
+  getRequirementFlags,
+  buildP0EscalationText,
+  buildSathwikDailyReport,
+  buildTeamsTagMessage,
+  buildMorningBriefing,
+  todayISO,
+} from './turtil-rules.js';
+import { esc, copyText, downloadFile } from './ui.js';
+import { renderDashboard } from './views/dashboard.js';
+import { renderTurtilTasks } from './views/turtil-tasks.js';
+import { renderRequirementsView } from './views/requirements.js';
+import { renderSalesView } from './views/sales.js';
+import { renderUsageView } from './views/usage.js';
+import { renderDepsAndTeam } from './views/deps-team.js';
 import { renderTaskDrawer } from './drawer.js';
 
 const VIEW_META = {
-  overview: {
-    title: 'Coordination Overview',
-    subtitle: "What's blocked, who's overloaded, and what needs handoff",
-  },
-  map: {
-    title: 'Dependency Map',
-    subtitle: 'Trace upstream blockers and downstream unlock impact',
+  dashboard: {
+    title: 'Turtil Dashboard',
+    subtitle: 'P0 2h SLA, Done/Not Done tasks, approvals & school usage',
   },
   tasks: {
-    title: 'Blockers & Tasks',
-    subtitle: 'Prioritize by unlock impact and clear waiting dependencies',
+    title: 'Tasks & P0 Log',
+    subtitle: 'Sheet 1 — binary Done/Not Done across all 5 work groups',
   },
-  team: {
-    title: 'Team Workload',
-    subtitle: 'Balance capacity hours and drag tasks to reassign ownership',
+  requirements: {
+    title: 'Requirements & Design Gate',
+    subtitle: 'Sheet 2 — 1-page req rule, Venu approval & Kumar/Ananya tag',
   },
-  handoffs: {
-    title: 'Handoffs',
-    subtitle: 'Structured context packets, watchouts, and acceptance tracking',
+  sales: {
+    title: 'Sales & Onboarding Blockers',
+    subtitle: 'Sheet 3 — unsupported features against committed onboarding dates',
+  },
+  usage: {
+    title: 'School Usage (Daily Report)',
+    subtitle: 'Sheet 4 — per-client, all-schools status across 7 apps & 5 USPs',
+  },
+  map: {
+    title: 'Dependencies & Team',
+    subtitle: 'Sheet 5 — blocker graph & editable Turtil team ownership',
   },
 };
 
 const appState = {
-  view: 'overview',
+  view: 'dashboard',
   search: '',
-  taskGate: 'all',
-  taskOwner: 'all',
-  taskSort: 'impact',
-  mapStream: 'All',
-  mapZoom: 1,
-  mapHideDone: false,
+  taskCategory: 'All',
+  taskStatus: 'All',
+  taskPriority: 'All',
+  depsTeamTab: 'map',
   mapFocusId: null,
-  handoffFilter: 'all',
   drawerTaskId: null,
 };
 
 const viewRoot = document.getElementById('view-root');
+const p0Banner = document.getElementById('p0-banner');
 const drawerEl = document.getElementById('task-drawer');
 const drawerBackdrop = document.getElementById('drawer-backdrop');
 const modalBackdrop = document.getElementById('modal-backdrop');
@@ -68,7 +78,6 @@ function showToast(message, options = {}) {
   const toast = document.createElement('div');
   toast.className = 'toast';
   toast.innerHTML = `<span>${esc(message)}</span>`;
-
   if (options.actionLabel && options.onAction) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -80,7 +89,6 @@ function showToast(message, options = {}) {
     });
     toast.appendChild(btn);
   }
-
   toastRegion.appendChild(toast);
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
@@ -98,47 +106,105 @@ function showUndoToast(label) {
   });
 }
 
+function renderP0Banner(state) {
+  const nowMs = Date.now();
+  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && t.status === 'Not Done');
+  if (openP0s.length === 0) {
+    p0Banner.hidden = true;
+    p0Banner.innerHTML = '';
+    return;
+  }
+
+  p0Banner.hidden = false;
+  p0Banner.innerHTML = openP0s
+    .map((t) => {
+      const timer = getP0TimerState(t, nowMs);
+      return `
+        <div class="p0-banner-row is-${timer.level}">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
+            <span class="pill pill-p0">P0</span>
+            <span class="p0-timer-pill is-${timer.level}" data-live-timer="${esc(t.id)}">${esc(timer.shortTimer)} &middot; ${esc(timer.label)}</span>
+            <button type="button" class="task-title-btn" data-banner-open="${esc(t.id)}" style="font-size:13px;">${esc(t.id)}: ${esc(t.title)}</button>
+            <span class="pill-stream">${esc(t.product)}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="btn ${timer.shouldEscalate ? 'btn-danger' : 'btn-secondary'} btn-sm" data-banner-escalate="${esc(t.id)}">
+              ${timer.shouldEscalate ? 'Escalate to Sathwik' : 'Report P0'}
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" data-banner-done="${esc(t.id)}">Mark Done</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  p0Banner.querySelectorAll('[data-banner-open]').forEach((b) =>
+    b.addEventListener('click', () => openDrawer(b.dataset.bannerOpen))
+  );
+  p0Banner.querySelectorAll('[data-banner-escalate]').forEach((b) =>
+    b.addEventListener('click', () => ctx.copyP0Escalation(b.dataset.bannerEscalate))
+  );
+  p0Banner.querySelectorAll('[data-banner-done]').forEach((b) =>
+    b.addEventListener('click', () => ctx.toggleTaskStatus(b.dataset.bannerDone))
+  );
+}
+
+function updateLiveTimers() {
+  const state = store.getState();
+  const now = new Date();
+  const nowMs = now.getTime();
+  const ist = getISTMinutesNow(now);
+  const clockEl = document.getElementById('sidebar-ist-clock');
+  if (clockEl) clockEl.textContent = `IST ${ist.label}`;
+
+  document.querySelectorAll('[data-live-timer]').forEach((el) => {
+    const taskId = el.dataset.liveTimer;
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task) return;
+    const timer = getP0TimerState(task, nowMs);
+    if (!timer) return;
+    const inTable = el.closest('.data-table');
+    el.textContent = inTable ? timer.shortTimer : `${timer.shortTimer} · ${timer.label}`;
+    el.className = `p0-timer-pill is-${timer.level}`;
+  });
+}
+
 function updateChrome(state) {
-  const meta = analyzeGraph(state.tasks);
-  const workloads = calculateTeamWorkload(state.members, state.tasks, meta);
+  const nowMs = Date.now();
+  const today = todayISO();
 
-  document.getElementById('sidebar-project-name').textContent = state.project.name;
-  const launchDelta = daysUntil(state.project.targetLaunch);
-  document.getElementById('sidebar-project-meta').textContent =
-    launchDelta === null
-      ? `${state.tasks.length} tasks tracked`
-      : launchDelta > 0
-      ? `Target launch in ${launchDelta}d`
-      : launchDelta === 0
-      ? 'Target launch today'
-      : `Launch ${Math.abs(launchDelta)}d overdue`;
+  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && t.status === 'Not Done').length;
+  const reqActions = state.requirements.filter(
+    (r) => r.status === 'Not Done' && getRequirementFlags(r).length > 0
+  ).length;
+  const salesBlockers = state.salesItems.filter(
+    (s) => s.status === 'Not Done' && s.onboardingDate && s.featureSupported !== 'Yes'
+  ).length;
+  const staleSchools = state.schools.filter((s) => s.lastUpdated !== today).length;
 
-  const blockedCount = state.tasks.filter((t) => {
-    const g = meta.get(t.id)?.gateState;
-    return g === 'blocked' || g === 'at_risk';
-  }).length;
-  const overloadedCount = workloads.filter((w) => w.loadStatus === 'overloaded').length;
-  const openHandoffsCount = state.handoffs.filter((h) => h.status !== 'accepted').length;
+  const setBadge = (id, count) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = count;
+    el.hidden = count === 0;
+  };
+  setBadge('nav-badge-p0', openP0s);
+  setBadge('nav-badge-req', reqActions);
+  setBadge('nav-badge-sales', salesBlockers);
+  setBadge('nav-badge-usage', staleSchools);
 
-  const badgeBlocked = document.getElementById('nav-badge-blocked');
-  badgeBlocked.textContent = blockedCount;
-  badgeBlocked.hidden = blockedCount === 0;
-
-  const badgeOver = document.getElementById('nav-badge-overloaded');
-  badgeOver.textContent = overloadedCount;
-  badgeOver.hidden = overloadedCount === 0;
-
-  const badgeHo = document.getElementById('nav-badge-handoffs');
-  badgeHo.textContent = openHandoffsCount;
-  badgeHo.hidden = openHandoffsCount === 0;
-
-  const vm = VIEW_META[appState.view] || VIEW_META.overview;
+  const vm = VIEW_META[appState.view] || VIEW_META.dashboard;
   document.getElementById('page-title').textContent = vm.title;
   document.getElementById('page-subtitle').textContent = vm.subtitle;
 
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.view === appState.view);
   });
+
+  renderP0Banner(state);
+  const ist = getISTMinutesNow(new Date(nowMs));
+  const clockEl = document.getElementById('sidebar-ist-clock');
+  if (clockEl) clockEl.textContent = `IST ${ist.label}`;
 }
 
 function closeMobileSidebar() {
@@ -166,354 +232,302 @@ function closeModal() {
   modalContent.innerHTML = '';
 }
 
-function openNewTaskModal() {
-  const state = store.getState();
-  const workstreams = [...new Set([...state.tasks.map((t) => t.workstream), 'Platform', 'Design', 'Web', 'Quality', 'Operations'])];
-  const defaultDue = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
-
+function showModal(title, bodyHtml, onBind, submitLabel = 'Save') {
   modalContent.innerHTML = `
     <div class="modal-header">
-      <h2 id="modal-title" style="font-size:17px;">New Task</h2>
+      <h2 id="modal-title" style="font-size:17px;">${esc(title)}</h2>
       <button type="button" class="icon-btn" id="modal-close" aria-label="Close modal">&times;</button>
     </div>
-    <form id="new-task-form">
-      <div class="modal-body">
-        <div class="drawer-fields">
-          <div class="field field-full">
-            <label for="nt-title">Task Title</label>
-            <input id="nt-title" type="text" required placeholder="e.g. Configure payment retry alerts" autofocus />
-          </div>
-          <div class="field">
-            <label for="nt-owner">Owner</label>
-            <select id="nt-owner">
-              ${state.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)} (${esc(m.role)})</option>`).join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="nt-stream">Workstream</label>
-            <select id="nt-stream">
-              ${workstreams.map((ws) => `<option value="${esc(ws)}">${esc(ws)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="nt-priority">Priority</label>
-            <select id="nt-priority">
-              ${Object.entries(PRIORITY_LABELS).map(([k, v]) => `<option value="${k}" ${k === 'high' ? 'selected' : ''}>${v}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="nt-status">Initial Status</label>
-            <select id="nt-status">
-              ${Object.entries(STATUS_LABELS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="nt-effort">Effort (hours)</label>
-            <input id="nt-effort" type="number" min="1" max="120" value="8" />
-          </div>
-          <div class="field">
-            <label for="nt-due">Due Date</label>
-            <input id="nt-due" type="date" value="${defaultDue}" />
-          </div>
-          <div class="field field-full">
-            <label for="nt-blocked-by">Waiting on (optional)</label>
-            <select id="nt-blocked-by">
-              <option value="">None — ready to start immediately</option>
-              ${state.tasks
-                .filter((t) => t.status !== 'done')
-                .map((t) => `<option value="${esc(t.id)}">${esc(t.id)} — ${esc(t.title)}</option>`)
-                .join('')}
-            </select>
-          </div>
-          <div class="field field-full">
-            <label for="nt-notes">Notes</label>
-            <textarea id="nt-notes" placeholder="Scope, acceptance criteria, or key links…"></textarea>
-          </div>
-        </div>
-      </div>
+    <form id="modal-form">
+      <div class="modal-body">${bodyHtml}</div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="modal-cancel">Cancel</button>
-        <button type="submit" class="btn btn-primary">Create Task</button>
+        <button type="submit" class="btn btn-primary">${esc(submitLabel)}</button>
       </div>
     </form>
   `;
-
   modalBackdrop.hidden = false;
   modalContent.querySelector('#modal-close').addEventListener('click', closeModal);
   modalContent.querySelector('#modal-cancel').addEventListener('click', closeModal);
-  modalContent.querySelector('#nt-title').focus();
-
-  modalContent.querySelector('#new-task-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const title = modalContent.querySelector('#nt-title').value.trim();
-    if (!title) return;
-    const depId = modalContent.querySelector('#nt-blocked-by').value;
-    const created = store.addTask({
-      title,
-      assigneeId: modalContent.querySelector('#nt-owner').value,
-      workstream: modalContent.querySelector('#nt-stream').value,
-      priority: modalContent.querySelector('#nt-priority').value,
-      status: modalContent.querySelector('#nt-status').value,
-      effortHours: Number(modalContent.querySelector('#nt-effort').value) || 8,
-      dueDate: modalContent.querySelector('#nt-due').value,
-      blockedBy: depId ? [depId] : [],
-      notes: modalContent.querySelector('#nt-notes').value,
-    });
-    closeModal();
-    showToast(`Created ${created.id}: ${created.title}`);
-  });
+  onBind(modalContent.querySelector('#modal-form'));
 }
 
-function openHandoffModal(presetTaskId = null) {
+function openNewTaskModal() {
   const state = store.getState();
-  const initialTask = state.tasks.find((t) => t.id === presetTaskId) || state.tasks.find((t) => t.status !== 'done') || state.tasks[0];
-  if (!initialTask) {
-    showToast('Create a task before logging a handoff.');
-    return;
-  }
+  showModal(
+    'New Task / P0 Issue',
+    `<div class="drawer-fields">
+      <div class="field field-full"><label for="nt-title">Title</label><input id="nt-title" required placeholder="e.g. Onboarding agent failing for School X" /></div>
+      <div class="field"><label for="nt-cat">Category</label><select id="nt-cat">${TASK_CATEGORIES.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div>
+      <div class="field"><label for="nt-prio">Priority</label><select id="nt-prio"><option value="P0">P0 (2-hour SLA timer)</option><option value="P1" selected>P1</option><option value="P2">P2</option></select></div>
+      <div class="field"><label for="nt-prod">Product</label><select id="nt-prod">${PRODUCTS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
+      <div class="field"><label for="nt-usp">USP</label><select id="nt-usp">${USPS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
+      <div class="field"><label for="nt-client">Client / School</label><input id="nt-client" placeholder="e.g. All Clients" value="All Clients" /></div>
+      <div class="field"><label for="nt-owner">Owner</label><select id="nt-owner">${state.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="nt-due">Due Date</label><input id="nt-due" type="date" value="${todayISO()}" /></div>
+      <div class="field" style="justify-content:end;"><label class="checkbox-row" style="margin:0;"><input type="checkbox" id="nt-sales" /> Sales onboarding blocker</label></div>
+      <div class="field field-full"><label for="nt-notes">Notes</label><textarea id="nt-notes" placeholder="Context, reproduction steps, or client commitment…"></textarea></div>
+    </div>`,
+    (form) => {
+      form.querySelector('#nt-title').focus();
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const task = store.addTask({
+          title: form.querySelector('#nt-title').value,
+          category: form.querySelector('#nt-cat').value,
+          priority: form.querySelector('#nt-prio').value,
+          product: form.querySelector('#nt-prod').value,
+          usp: form.querySelector('#nt-usp').value,
+          client: form.querySelector('#nt-client').value,
+          ownerId: form.querySelector('#nt-owner').value,
+          dueDate: form.querySelector('#nt-due').value,
+          salesBlocker: form.querySelector('#nt-sales').checked,
+          notes: form.querySelector('#nt-notes').value,
+        });
+        closeModal();
+        showToast(`Created ${task.id} (${task.priority})`);
+      });
+    },
+    'Create Task'
+  );
+}
 
-  const defaultFrom = initialTask.assigneeId || state.members[0]?.id;
-  const defaultTo = state.members.find((m) => m.id !== defaultFrom)?.id || defaultFrom;
+function openBulkPasteModal() {
+  const state = store.getState();
+  showModal(
+    'Bulk Paste Open Tasks',
+    `<p style="margin:0 0 12px;font-size:12.5px;color:var(--ink-secondary);">Paste your 21 Dec open tasks log (one task per line). Every line gets created as <strong>Not Done</strong>.</p>
+     <div class="drawer-fields">
+      <div class="field field-full"><label for="bp-lines">Tasks (one per line)</label><textarea id="bp-lines" required style="min-height:140px;" placeholder="- Fix onboarding agent retry&#10;- Follow up with Driverz team on GPS ping&#10;- Confirm demo date with Sales"></textarea></div>
+      <div class="field"><label for="bp-cat">Category</label><select id="bp-cat">${TASK_CATEGORIES.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div>
+      <div class="field"><label for="bp-prio">Priority</label><select id="bp-prio"><option value="P0">P0 (2h SLA)</option><option value="P1" selected>P1</option><option value="P2">P2</option></select></div>
+      <div class="field"><label for="bp-prod">Product</label><select id="bp-prod">${PRODUCTS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
+      <div class="field"><label for="bp-owner">Owner</label><select id="bp-owner">${state.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div>
+     </div>`,
+    (form) => {
+      form.querySelector('#bp-lines').focus();
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const created = store.bulkAddTasks(form.querySelector('#bp-lines').value, {
+          category: form.querySelector('#bp-cat').value,
+          priority: form.querySelector('#bp-prio').value,
+          product: form.querySelector('#bp-prod').value,
+          ownerId: form.querySelector('#bp-owner').value,
+        });
+        closeModal();
+        showToast(`Added ${created.length} task${created.length === 1 ? '' : 's'}`);
+      });
+    },
+    'Import Tasks'
+  );
+}
 
-  modalContent.innerHTML = `
-    <div class="modal-header">
-      <h2 id="modal-title" style="font-size:17px;">Log Handoff Note</h2>
-      <button type="button" class="icon-btn" id="modal-close" aria-label="Close modal">&times;</button>
-    </div>
-    <form id="new-handoff-form">
-      <div class="modal-body">
-        <div class="drawer-fields">
-          <div class="field field-full">
-            <label for="ho-task">Task</label>
-            <select id="ho-task">
-              ${state.tasks
-                .map((t) => `<option value="${esc(t.id)}" ${t.id === initialTask.id ? 'selected' : ''}>${esc(t.id)} — ${esc(t.title)}</option>`)
-                .join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="ho-from">From</label>
-            <select id="ho-from">
-              ${state.members.map((m) => `<option value="${esc(m.id)}" ${m.id === defaultFrom ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label for="ho-to">To (Receiver)</label>
-            <select id="ho-to">
-              ${state.members.map((m) => `<option value="${esc(m.id)}" ${m.id === defaultTo ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field field-full">
-            <label for="ho-summary">What's Done / Context</label>
-            <textarea id="ho-summary" required placeholder="Summarize what is ready for pickup and key decisions made…"></textarea>
-          </div>
-          <div class="field field-full">
-            <label for="ho-watchouts">Open Questions / Watchouts (optional)</label>
-            <textarea id="ho-watchouts" placeholder="Edge cases, pending approvals, or traps the next owner should know…"></textarea>
-          </div>
-          <div class="field">
-            <label for="ho-link">Deliverable URL (optional)</label>
-            <input id="ho-link" type="url" placeholder="https://…" />
-          </div>
-          <div class="field">
-            <label for="ho-status">Initial State</label>
-            <select id="ho-status">
-              <option value="pending">Pending Acceptance</option>
-              <option value="needs_info">Needs Info</option>
-            </select>
-          </div>
-          <div class="field field-full">
-            <label class="checkbox-row">
-              <input type="checkbox" id="ho-reassign" />
-              Also reassign task ownership to the receiver
-            </label>
-          </div>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" id="modal-cancel">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save Handoff</button>
-      </div>
-    </form>
-  `;
+function openNewReqModal() {
+  showModal(
+    'New Requirement (Design Gate)',
+    `<div class="drawer-fields">
+      <div class="field field-full"><label for="rq-title">Requirement Title</label><input id="rq-title" required placeholder="e.g. Bulk CSV error report for Onboarding Agent" /></div>
+      <div class="field"><label for="rq-prod">Product</label><select id="rq-prod">${PRODUCTS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
+      <div class="field"><label for="rq-usp">USP</label><select id="rq-usp">${USPS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
+      <div class="field"><label for="rq-client">Client</label><input id="rq-client" value="All Clients" /></div>
+      <div class="field"><label for="rq-doc">One-Page Doc URL</label><input id="rq-doc" type="url" placeholder="https://…" /></div>
+      <div class="field field-full"><label for="rq-sum">Short Scope</label><textarea id="rq-sum" placeholder="Key problem, user flow & acceptance criteria…"></textarea></div>
+      <div class="field field-full"><label class="checkbox-row" style="margin:0;"><input type="checkbox" id="rq-ready" /> One-page requirement document is already ready</label></div>
+    </div>`,
+    (form) => {
+      form.querySelector('#rq-title').focus();
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const req = store.addRequirement({
+          title: form.querySelector('#rq-title').value,
+          product: form.querySelector('#rq-prod').value,
+          usp: form.querySelector('#rq-usp').value,
+          client: form.querySelector('#rq-client').value,
+          docUrl: form.querySelector('#rq-doc').value,
+          summary: form.querySelector('#rq-sum').value,
+          onePageDocReady: form.querySelector('#rq-ready').checked,
+        });
+        closeModal();
+        showToast(`Added ${req.id} to Requirements Gate`);
+      });
+    },
+    'Add Requirement'
+  );
+}
 
-  modalBackdrop.hidden = false;
-  modalContent.querySelector('#modal-close').addEventListener('click', closeModal);
-  modalContent.querySelector('#modal-cancel').addEventListener('click', closeModal);
-  modalContent.querySelector('#ho-summary').focus();
+function openNewSalesModal() {
+  const state = store.getState();
+  showModal(
+    'Add Sales Onboarding Item',
+    `<div class="drawer-fields">
+      <div class="field"><label for="sl-client">Client / School</label><input id="sl-client" required placeholder="e.g. DPS Hyderabad" /></div>
+      <div class="field"><label for="sl-date">Committed Onboarding Date</label><input id="sl-date" type="date" required value="${todayISO()}" /></div>
+      <div class="field field-full"><label for="sl-feat">Requested Feature</label><input id="sl-feat" required placeholder="e.g. Sibling fee concession import" /></div>
+      <div class="field"><label for="sl-prod">Product</label><select id="sl-prod">${PRODUCTS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
+      <div class="field"><label for="sl-usp">USP</label><select id="sl-usp">${USPS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
+      <div class="field"><label for="sl-sup">Supported Right Now?</label><select id="sl-sup"><option value="No">No (Blocker)</option><option value="Partial">Partial (Blocker)</option><option value="Yes">Yes</option></select></div>
+      <div class="field"><label for="sl-own">Assigned Owner</label><select id="sl-own">${state.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div>
+      <div class="field field-full"><label for="sl-notes">Notes</label><textarea id="sl-notes" placeholder="Sales commitment or escalation details…"></textarea></div>
+    </div>`,
+    (form) => {
+      form.querySelector('#sl-client').focus();
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const item = store.addSalesItem({
+          client: form.querySelector('#sl-client').value,
+          onboardingDate: form.querySelector('#sl-date').value,
+          feature: form.querySelector('#sl-feat').value,
+          product: form.querySelector('#sl-prod').value,
+          usp: form.querySelector('#sl-usp').value,
+          featureSupported: form.querySelector('#sl-sup').value,
+          ownerId: form.querySelector('#sl-own').value,
+          notes: form.querySelector('#sl-notes').value,
+        });
+        closeModal();
+        showToast(`Logged ${item.id} for ${item.client}`);
+      });
+    },
+    'Add Item'
+  );
+}
 
-  modalContent.querySelector('#new-handoff-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const summary = modalContent.querySelector('#ho-summary').value.trim();
-    if (!summary) return;
-    const taskId = modalContent.querySelector('#ho-task').value;
-    store.addHandoff({
-      taskId,
-      fromMemberId: modalContent.querySelector('#ho-from').value,
-      toMemberId: modalContent.querySelector('#ho-to').value,
-      summary,
-      watchouts: modalContent.querySelector('#ho-watchouts').value,
-      link: modalContent.querySelector('#ho-link').value,
-      status: modalContent.querySelector('#ho-status').value,
-      reassignTask: modalContent.querySelector('#ho-reassign').checked,
-    });
-    closeModal();
-    showToast(`Logged handoff note for ${taskId}`);
-  });
+function openNewSchoolModal() {
+  showModal(
+    'Add Client School',
+    `<div class="drawer-fields">
+      <div class="field"><label for="sc-client">Client Group</label><input id="sc-client" required placeholder="e.g. Narayana Group" /></div>
+      <div class="field"><label for="sc-name">School / Campus Name</label><input id="sc-name" required placeholder="e.g. Madhapur Branch" /></div>
+      <div class="field"><label for="sc-health">Daily Health</label><select id="sc-health"><option value="Active">Active</option><option value="Low Usage">Low Usage</option><option value="Onboarding">Onboarding</option><option value="Blocked">Blocked</option></select></div>
+      <div class="field field-full"><label for="sc-notes">Notes</label><input id="sc-notes" placeholder="Current adoption status or follow-up…" /></div>
+    </div>`,
+    (form) => {
+      form.querySelector('#sc-client').focus();
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const sc = store.addSchool({
+          client: form.querySelector('#sc-client').value,
+          schoolName: form.querySelector('#sc-name').value,
+          health: form.querySelector('#sc-health').value,
+          notes: form.querySelector('#sc-notes').value,
+        });
+        closeModal();
+        showToast(`Added ${sc.schoolName} under ${sc.client}`);
+      });
+    },
+    'Add School'
+  );
 }
 
 function openAddMemberModal() {
-  modalContent.innerHTML = `
-    <div class="modal-header">
-      <h2 id="modal-title" style="font-size:17px;">Add Team Member</h2>
-      <button type="button" class="icon-btn" id="modal-close" aria-label="Close modal">&times;</button>
-    </div>
-    <form id="new-member-form">
-      <div class="modal-body">
-        <div class="drawer-fields">
-          <div class="field field-full">
-            <label for="nm-name">Full Name</label>
-            <input id="nm-name" type="text" required placeholder="e.g. Rohan Mehta" />
-          </div>
-          <div class="field">
-            <label for="nm-role">Role</label>
-            <input id="nm-role" type="text" placeholder="e.g. Mobile Engineer" />
-          </div>
-          <div class="field">
-            <label for="nm-team">Team</label>
-            <input id="nm-team" type="text" placeholder="e.g. Platform" />
-          </div>
-          <div class="field field-full">
-            <label for="nm-cap">Weekly Capacity (hours)</label>
-            <input id="nm-cap" type="number" min="4" max="80" value="32" />
-          </div>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" id="modal-cancel">Cancel</button>
-        <button type="submit" class="btn btn-primary">Add Member</button>
-      </div>
-    </form>
-  `;
+  showModal(
+    'Add Team Member',
+    `<div class="drawer-fields">
+      <div class="field field-full"><label for="nm-name">Name</label><input id="nm-name" required placeholder="e.g. Priya Sharma" /></div>
+      <div class="field"><label for="nm-role">Role</label><input id="nm-role" placeholder="e.g. Developer / Designer / Sales" value="Developer" /></div>
+      <div class="field"><label for="nm-team">Team</label><input id="nm-team" placeholder="e.g. Engineering" value="Engineering" /></div>
+      <div class="field field-full"><label for="nm-area">Owned Area</label><input id="nm-area" placeholder="e.g. Driverz backend, Expertz App UI…" /></div>
+    </div>`,
+    (form) => {
+      form.querySelector('#nm-name').focus();
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const m = store.addMember({
+          name: form.querySelector('#nm-name').value,
+          role: form.querySelector('#nm-role').value,
+          team: form.querySelector('#nm-team').value,
+          area: form.querySelector('#nm-area').value,
+        });
+        closeModal();
+        showToast(`Added ${m.name}`);
+      });
+    },
+    'Add Member'
+  );
+}
 
-  modalBackdrop.hidden = false;
-  modalContent.querySelector('#modal-close').addEventListener('click', closeModal);
-  modalContent.querySelector('#modal-cancel').addEventListener('click', closeModal);
-  modalContent.querySelector('#nm-name').focus();
-
-  modalContent.querySelector('#new-member-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const name = modalContent.querySelector('#nm-name').value.trim();
-    if (!name) return;
-    const member = store.addMember({
-      name,
-      role: modalContent.querySelector('#nm-role').value,
-      team: modalContent.querySelector('#nm-team').value,
-      capacityHours: Number(modalContent.querySelector('#nm-cap').value) || 32,
-    });
-    closeModal();
-    showToast(`Added ${member.name} to workspace`);
+function downloadISTRemindersICS() {
+  const today = todayISO().replace(/-/g, '');
+  const events = DAILY_CHECKPOINTS.map((cp) => {
+    const [hh, mm] = cp.time.split(':');
+    const start = `${today}T${hh}${mm}00`;
+    const endMin = Number(mm) + 15;
+    const endH = String(Number(hh) + Math.floor(endMin / 60)).padStart(2, '0');
+    const endM = String(endMin % 60).padStart(2, '0');
+    const end = `${today}T${endH}${endM}00`;
+    return [
+      'BEGIN:VEVENT',
+      `UID:${cp.id}-turtil@pm-task-hub`,
+      `DTSTART;TZID=Asia/Kolkata:${start}`,
+      `DTEND;TZID=Asia/Kolkata:${end}`,
+      'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA',
+      `SUMMARY:Turtil ${cp.label} — ${cp.phase}`,
+      `DESCRIPTION:${cp.title.replace(/,/g, '\\,')} — https://yalamudivyas.github.io/pm-task-hub/`,
+      'BEGIN:VALARM',
+      'TRIGGER:-PT5M',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:Turtil ${cp.label} Check-in`,
+      'END:VALARM',
+      'END:VEVENT',
+    ].join('\r\n');
   });
+
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Turtil Ops Hub//Vyas Y//EN',
+    'CALSCALE:GREGORIAN',
+    'X-WR-TIMEZONE:Asia/Kolkata',
+    ...events,
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  downloadFile('turtil-daily-checkpoints-ist.ics', ics, 'text/calendar;charset=utf-8');
+  showToast('Downloaded .ics with 9:30, 11:30, 1:30, 4:00 & 6:00 IST reminders');
 }
 
 const ctx = {
-  get search() {
-    return appState.search;
-  },
-  get taskGate() {
-    return appState.taskGate;
-  },
-  set taskGate(v) {
-    appState.taskGate = v;
-  },
-  get taskOwner() {
-    return appState.taskOwner;
-  },
-  set taskOwner(v) {
-    appState.taskOwner = v;
-  },
-  get taskSort() {
-    return appState.taskSort;
-  },
-  set taskSort(v) {
-    appState.taskSort = v;
-  },
-  get mapStream() {
-    return appState.mapStream;
-  },
-  set mapStream(v) {
-    appState.mapStream = v;
-  },
-  get mapZoom() {
-    return appState.mapZoom;
-  },
-  set mapZoom(v) {
-    appState.mapZoom = v;
-  },
-  get mapHideDone() {
-    return appState.mapHideDone;
-  },
-  set mapHideDone(v) {
-    appState.mapHideDone = v;
-  },
-  get mapFocusId() {
-    return appState.mapFocusId;
-  },
-  set mapFocusId(v) {
-    appState.mapFocusId = v;
-  },
-  get handoffFilter() {
-    return appState.handoffFilter;
-  },
-  set handoffFilter(v) {
-    appState.handoffFilter = v;
-  },
+  get search() { return appState.search; },
+  get taskCategory() { return appState.taskCategory; },
+  set taskCategory(v) { appState.taskCategory = v; },
+  get taskStatus() { return appState.taskStatus; },
+  set taskStatus(v) { appState.taskStatus = v; },
+  get taskPriority() { return appState.taskPriority; },
+  set taskPriority(v) { appState.taskPriority = v; },
+  get depsTeamTab() { return appState.depsTeamTab; },
+  set depsTeamTab(v) { appState.depsTeamTab = v; },
+  get mapFocusId() { return appState.mapFocusId; },
+  set mapFocusId(v) { appState.mapFocusId = v; },
+
   navigate(view, opts = {}) {
     appState.view = view;
-    if (opts.taskGate) appState.taskGate = opts.taskGate;
+    if (opts.taskPriority) appState.taskPriority = opts.taskPriority;
+    if (opts.taskStatus) appState.taskStatus = opts.taskStatus;
+    if (opts.taskCategory) appState.taskCategory = opts.taskCategory;
     closeMobileSidebar();
     render();
     window.scrollTo({ top: 0, behavior: 'instant' });
     viewRoot.focus({ preventScroll: true });
   },
-  rerender() {
-    render();
-  },
+  rerender() { render(); },
+  toast: showToast,
   openDrawer,
   closeDrawer,
-  openHandoffModal,
+  openBulkPasteModal,
+  openNewReqModal,
+  openNewSalesModal,
+  openNewSchoolModal,
   openAddMemberModal,
-  toast: showToast,
-  updateTask(id, patch) {
-    store.updateTask(id, patch);
+
+  toggleTaskStatus(id) {
+    const t = store.toggleTaskStatus(id);
+    if (t) showToast(`${t.id} marked ${t.status}`);
   },
-  updateTaskStatus(id, status) {
-    store.updateTask(id, { status });
-    showToast(`${id} marked ${STATUS_LABELS[status] || status}`);
-  },
-  markTaskDone(id) {
-    const task = store.getState().tasks.find((t) => t.id === id);
-    if (!task) return;
-    const prev = task.status;
-    store.updateTask(id, { status: 'done' });
-    showToast(`${id} completed — downstream tasks updated`, {
-      actionLabel: 'Undo',
-      onAction: () => {
-        store.updateTask(id, { status: prev });
-      },
-    });
-  },
-  reassignTask(taskId, memberId) {
-    const state = store.getState();
-    const task = state.tasks.find((t) => t.id === taskId);
-    const member = state.members.find((m) => m.id === memberId);
-    if (!task || !member || task.assigneeId === memberId) return;
-    store.updateTask(taskId, { assigneeId: memberId });
-    showToast(`Reassigned ${taskId} to ${member.name}`);
-  },
-  updateCapacity(memberId, hours) {
-    store.updateMemberCapacity(memberId, hours);
-    showToast('Updated weekly capacity');
+  updateTask(id, patch) { store.updateTask(id, patch); },
+  deleteTask(id) {
+    if (store.deleteTask(id)) {
+      closeDrawer();
+      showUndoToast(`Deleted ${id}`);
+    }
   },
   addDependency(taskId, blockerId) {
     const res = store.addDependency(taskId, blockerId);
@@ -521,62 +535,91 @@ const ctx = {
     return res;
   },
   removeDependency(taskId, blockerId) {
-    if (store.removeDependency(taskId, blockerId)) {
-      showUndoToast(`Removed dependency ${blockerId}`);
-    }
+    if (store.removeDependency(taskId, blockerId)) showUndoToast(`Removed ${blockerId}`);
   },
-  setExternalBlocker(taskId, blockerObj) {
-    store.setExternalBlocker(taskId, blockerObj);
-    if (blockerObj) {
-      showToast(`External blocker flagged on ${taskId}`);
-    } else {
-      showUndoToast(`Cleared external blocker on ${taskId}`);
-    }
+  setExternalBlocker(taskId, obj) {
+    store.setExternalBlocker(taskId, obj);
+    if (obj) showToast(`Flagged external blocker on ${taskId}`);
+    else showUndoToast(`Cleared blocker on ${taskId}`);
   },
-  deleteTask(taskId) {
-    if (store.deleteTask(taskId)) {
-      closeDrawer();
-      showUndoToast(`Deleted ${taskId}`);
-    }
+  toggleCheckpoint(cpId) { store.toggleCheckpoint(cpId); },
+
+  toggleReqStatus(id) {
+    const r = store.getState().requirements.find((x) => x.id === id);
+    if (!r) return;
+    const next = r.status === 'Done' ? 'Not Done' : 'Done';
+    store.updateRequirement(id, { status: next });
+    showToast(`${id} marked ${next}`);
   },
-  acceptHandoff(handoffId) {
-    store.updateHandoffStatus(handoffId, 'accepted');
-    showToast('Handoff accepted');
+  toggleReqField(id, field) {
+    const r = store.getState().requirements.find((x) => x.id === id);
+    if (!r) return;
+    store.updateRequirement(id, { [field]: !r[field] });
   },
-  updateHandoffStatus(handoffId, status) {
-    store.updateHandoffStatus(handoffId, status);
-    showToast(status === 'accepted' ? 'Handoff accepted' : status === 'needs_info' ? 'Flagged as needing info' : 'Handoff reopened');
+  updateReqPriority(id, value) {
+    store.updateRequirement(id, { priorityStatus: value.trim() || 'Pending' });
+    showToast(`Updated priority for ${id}`);
   },
-  deleteHandoff(handoffId) {
-    store.deleteHandoff(handoffId);
-    showUndoToast('Deleted handoff note');
+  deleteReq(id) {
+    store.deleteRequirement(id);
+    showUndoToast(`Deleted ${id}`);
   },
-  async copyNudge(taskId) {
+
+  updateSalesSupport(id, val) {
+    store.updateSalesItem(id, { featureSupported: val });
+    showToast(val === 'Yes' ? 'Blocker cleared' : `Flagged ${id} as unsupported`);
+  },
+  toggleSalesStatus(id) {
+    const s = store.getState().salesItems.find((x) => x.id === id);
+    if (!s) return;
+    store.updateSalesItem(id, { status: s.status === 'Done' ? 'Not Done' : 'Done' });
+  },
+  promoteSalesToP0(id) {
+    const task = store.promoteSalesToP0(id);
+    if (task) showToast(`Created P0 ${task.id} with 2h SLA timer`);
+  },
+  deleteSales(id) {
+    store.deleteSalesItem(id);
+    showUndoToast(`Deleted ${id}`);
+  },
+
+  updateSchool(id, patch) { store.updateSchool(id, patch); },
+  toggleSchoolApp(id, app) { store.toggleSchoolApp(id, app); },
+  toggleSchoolUsp(id, usp) { store.toggleSchoolUsp(id, usp); },
+  deleteSchool(id) {
+    store.deleteSchool(id);
+    showUndoToast(`Removed ${id}`);
+  },
+
+  updateMember(id, patch) {
+    store.updateMember(id, patch);
+    showToast('Updated team member');
+  },
+
+  async copyP0Escalation(taskId) {
     const state = store.getState();
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
-    const meta = analyzeGraph(state.tasks).get(taskId);
-    const msg = buildNudgeMessage(task, meta, state.members, state.tasks);
-    const ok = await copyText(msg);
-    showToast(ok ? `Copied nudge message for ${taskId}` : 'Could not access clipboard');
+    const ok = await copyText(buildP0EscalationText(task, state.members, Date.now()));
+    showToast(ok ? `Copied Report to Sathwik for ${taskId}` : 'Clipboard unavailable');
   },
-  async copyHandoffBrief(handoffId) {
-    const state = store.getState();
-    const h = state.handoffs.find((x) => x.id === handoffId);
-    if (!h) return;
-    const byMember = new Map(state.members.map((m) => [m.id, m]));
-    const task = state.tasks.find((t) => t.id === h.taskId);
-    const brief = [
-      `**Handoff · ${h.taskId}: ${task?.title || ''}**`,
-      `From: ${byMember.get(h.fromMemberId)?.name || 'Unknown'} -> To: ${byMember.get(h.toMemberId)?.name || 'Unknown'}`,
-      `Summary: ${h.summary}`,
-      h.watchouts ? `Watchouts: ${h.watchouts}` : null,
-      h.link ? `Deliverable: ${h.link}` : null,
-    ]
-      .filter(Boolean)
-      .join('\n');
-    const ok = await copyText(brief);
-    showToast(ok ? 'Copied handoff brief to clipboard' : 'Could not access clipboard');
+  async copySathwikReport() {
+    const ok = await copyText(buildSathwikDailyReport(store.getState(), new Date()));
+    showToast(ok ? 'Copied full daily Report to Sathwik' : 'Clipboard unavailable');
+  },
+  async copyTeamsTag(reqId) {
+    const r = store.getState().requirements.find((x) => x.id === reqId);
+    if (!r) return;
+    const ok = await copyText(buildTeamsTagMessage(r));
+    if (ok) {
+      showToast(`Copied @Kumar @Ananya Teams message for ${reqId}`);
+    } else {
+      showToast('Clipboard unavailable');
+    }
+  },
+  async copyMorningBrief() {
+    const ok = await copyText(buildMorningBriefing(store.getState(), new Date()));
+    showToast(ok ? 'Copied 9:30 AM morning check-in briefing' : 'Clipboard unavailable');
   },
 };
 
@@ -584,11 +627,12 @@ function render() {
   const state = store.getState();
   updateChrome(state);
 
-  if (appState.view === 'overview') renderOverview(viewRoot, state, ctx);
-  else if (appState.view === 'map') renderDepMap(viewRoot, state, ctx);
-  else if (appState.view === 'tasks') renderTasksView(viewRoot, state, ctx);
-  else if (appState.view === 'team') renderTeamView(viewRoot, state, ctx);
-  else if (appState.view === 'handoffs') renderHandoffsView(viewRoot, state, ctx);
+  if (appState.view === 'dashboard') renderDashboard(viewRoot, state, ctx);
+  else if (appState.view === 'tasks') renderTurtilTasks(viewRoot, state, ctx);
+  else if (appState.view === 'requirements') renderRequirementsView(viewRoot, state, ctx);
+  else if (appState.view === 'sales') renderSalesView(viewRoot, state, ctx);
+  else if (appState.view === 'usage') renderUsageView(viewRoot, state, ctx);
+  else if (appState.view === 'map') renderDepsAndTeam(viewRoot, state, ctx);
 
   if (appState.drawerTaskId) {
     if (state.tasks.some((t) => t.id === appState.drawerTaskId)) {
@@ -599,96 +643,68 @@ function render() {
   }
 }
 
-// Wire global chrome listeners
-document.querySelectorAll('.nav-item').forEach((btn) => {
-  btn.addEventListener('click', () => ctx.navigate(btn.dataset.view));
-});
-
+document.querySelectorAll('.nav-item').forEach((btn) =>
+  btn.addEventListener('click', () => ctx.navigate(btn.dataset.view))
+);
 document.getElementById('btn-mobile-menu').addEventListener('click', () => {
-  const isOpen = sidebar.classList.toggle('is-open');
-  sidebarBackdrop.hidden = !isOpen;
+  const open = sidebar.classList.toggle('is-open');
+  sidebarBackdrop.hidden = !open;
 });
-
 sidebarBackdrop.addEventListener('click', closeMobileSidebar);
 drawerBackdrop.addEventListener('click', closeDrawer);
 modalBackdrop.addEventListener('click', (e) => {
   if (e.target === modalBackdrop) closeModal();
 });
-
 searchInput.addEventListener('input', (e) => {
   appState.search = e.target.value;
   render();
 });
 
 document.getElementById('btn-new-task').addEventListener('click', openNewTaskModal);
-
-document.getElementById('btn-copy-digest').addEventListener('click', async () => {
-  const digest = buildCoordinationDigest(store.getState());
-  const ok = await copyText(digest);
-  showToast(ok ? 'Copied Markdown coordination digest' : 'Could not access clipboard');
-});
+document.getElementById('btn-report-sathwik').addEventListener('click', () => ctx.copySathwikReport());
+document.getElementById('btn-download-ics').addEventListener('click', downloadISTRemindersICS);
 
 document.getElementById('btn-export-json').addEventListener('click', () => {
-  const blob = new Blob([store.exportJSON()], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `pm-task-hub-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
-  showToast('Exported workspace JSON');
+  downloadFile(`turtil-ops-hub-${todayISO()}.json`, store.exportJSON(), 'application/json');
+  showToast('Exported workspace JSON backup');
 });
-
 const importInput = document.getElementById('import-file-input');
 document.getElementById('btn-import-json').addEventListener('click', () => {
   importInput.value = '';
   importInput.click();
 });
-
 importInput.addEventListener('change', async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
+  const f = e.target.files?.[0];
+  if (!f) return;
   try {
-    const text = await file.text();
-    store.importJSON(text);
+    store.importJSON(await f.text());
     closeDrawer();
-    showUndoToast(`Imported ${file.name}`);
+    showUndoToast(`Imported ${f.name}`);
   } catch (err) {
     showToast(`Import failed: ${err.message}`);
   }
 });
-
 document.getElementById('btn-reset-demo').addEventListener('click', () => {
   store.resetDemo();
   closeDrawer();
-  showUndoToast('Reset to demo workspace');
+  showUndoToast('Reset to Turtil sample data');
 });
 
-// Keyboard shortcuts
 document.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
   const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-
   if (e.key === 'Escape') {
     if (!modalBackdrop.hidden) closeModal();
     else if (appState.drawerTaskId) closeDrawer();
     else closeMobileSidebar();
     return;
   }
-
   if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
-
-  if (e.key === '/') {
-    e.preventDefault();
-    searchInput.focus();
-  } else if (e.key.toLowerCase() === 'n') {
-    e.preventDefault();
-    openNewTaskModal();
-  } else if (e.key.toLowerCase() === 'h') {
-    e.preventDefault();
-    openHandoffModal(appState.drawerTaskId);
-  }
+  if (e.key === '/') { e.preventDefault(); searchInput.focus(); }
+  else if (e.key.toLowerCase() === 'n') { e.preventDefault(); openNewTaskModal(); }
+  else if (e.key.toLowerCase() === 's') { e.preventDefault(); ctx.copySathwikReport(); }
 });
 
 store.subscribe(render);
 render();
+setInterval(updateLiveTimers, 1000);
