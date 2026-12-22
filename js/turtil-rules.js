@@ -31,12 +31,18 @@ export const TASK_CATEGORIES = [
   'QA & Bugs',
 ];
 
+export const OFFICE_HOURS = {
+  start: '10:00',
+  end: '19:30',
+  label: '10:00 AM – 7:30 PM IST',
+};
+
 export const DAILY_CHECKPOINTS = [
-  { id: 'cp-0930', time: '09:30', label: '9:30 AM', phase: 'Start of Day', title: 'Review overnight P0s, morning standup & check Sales onboarding blockers' },
+  { id: 'cp-0930', time: '09:30', label: '9:30 AM', phase: 'Pre-Office Prep', title: 'Review overnight P0s before 10:00 AM start & check Sales onboarding blockers' },
   { id: 'cp-1130', time: '11:30', label: '11:30 AM', phase: 'Mid-Morning', title: 'Follow up on Venu approvals & tag @Kumar / @Ananya in Product Internal chat' },
   { id: 'cp-1330', time: '13:30', label: '1:30 PM', phase: 'Mid-Day', title: 'Audit active P0 timers (<2h SLA), Driverz/QA tickets & dev progress' },
   { id: 'cp-1600', time: '16:00', label: '4:00 PM', phase: 'Afternoon Sync', title: 'Verify onboarding-agent status, design readiness & client demos' },
-  { id: 'cp-1800', time: '18:00', label: '6:00 PM', phase: 'End of Day', title: 'Update per-client school usage across all apps & send Report to Sathwik' },
+  { id: 'cp-1800', time: '18:00', label: '6:00 PM', phase: 'Pre-Close (7:30 PM)', title: 'Update per-client school usage across all apps & send Report to Sathwik before 7:30 PM' },
 ];
 
 export const P0_SLA_MS = 2 * 60 * 60 * 1000; // 2 hours
@@ -470,11 +476,12 @@ export function buildMorningBriefing(state, now = new Date()) {
 
   return [
     `*Good morning Vyas — 9:30 AM Turtil Check-in (${todayISO(now)})*`,
+    `Office hours: ${OFFICE_HOURS.label}`,
     `- Open P0s to watch (2h SLA): ${openP0s.length}`,
     `- Total Not Done tasks: ${openTasks.length}`,
     `- Sales onboarding risks: ${salesBlockers.length}`,
     `- Reqs awaiting Venu approval: ${needVenu.length} | Ready to tag Kumar & Ananya: ${needTag.length}`,
-    `- Fixed checkpoints today: 9:30 AM · 11:30 AM · 1:30 PM · 4:00 PM · 6:00 PM (Report to Sathwik)`,
+    `- Checkpoints today: 9:30 AM · 11:30 AM · 1:30 PM · 4:00 PM · 6:00 PM (wrap Report to Sathwik before 7:30 PM)`,
   ].join('\n');
 }
 

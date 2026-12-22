@@ -166,7 +166,7 @@ export function renderDashboard(container, state, ctx) {
           <div class="surface-header">
             <div>
               <h2 class="surface-title" id="routine-title">Daily Routine Checkpoints (IST)</h2>
-              <p class="surface-sub">Current time: <strong>${esc(ist.label)} IST</strong> &middot; Resets daily</p>
+              <p class="surface-sub">Office hours: <strong>10:00 AM &ndash; 7:30 PM IST</strong> &middot; Now: <strong>${esc(ist.label)}</strong></p>
             </div>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-morning">Morning Brief</button>
           </div>
