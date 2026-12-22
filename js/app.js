@@ -2,7 +2,7 @@ import { store } from './store.js';
 import { cloud } from './cloud.js';
 import {
   PRODUCTS,
-  USPS,
+  USP_OPTIONS,
   TASK_CATEGORIES,
   DAILY_CHECKPOINTS,
   getISTMinutesNow,
@@ -264,7 +264,7 @@ function openNewTaskModal() {
       <div class="field"><label for="nt-cat">Category</label><select id="nt-cat">${TASK_CATEGORIES.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div>
       <div class="field"><label for="nt-prio">Priority</label><select id="nt-prio"><option value="P0">P0 (2-hour SLA timer)</option><option value="P1" selected>P1</option><option value="P2">P2</option></select></div>
       <div class="field"><label for="nt-prod">Product</label><select id="nt-prod">${PRODUCTS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
-      <div class="field"><label for="nt-usp">USP</label><select id="nt-usp">${USPS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
+      <div class="field"><label for="nt-usp">USP</label><select id="nt-usp">${USP_OPTIONS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
       <div class="field"><label for="nt-client">Client / School</label><input id="nt-client" placeholder="e.g. All Clients" value="All Clients" /></div>
       <div class="field"><label for="nt-owner">Owner</label><select id="nt-owner">${state.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div>
       <div class="field"><label for="nt-due">Due Date</label><input id="nt-due" type="date" value="${todayISO()}" /></div>
@@ -331,7 +331,7 @@ function openNewReqModal() {
     `<div class="drawer-fields">
       <div class="field field-full"><label for="rq-title">Requirement Title</label><input id="rq-title" required placeholder="e.g. Bulk CSV error report for Onboarding Agent" /></div>
       <div class="field"><label for="rq-prod">Product</label><select id="rq-prod">${PRODUCTS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
-      <div class="field"><label for="rq-usp">USP</label><select id="rq-usp">${USPS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
+      <div class="field"><label for="rq-usp">USP</label><select id="rq-usp">${USP_OPTIONS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
       <div class="field"><label for="rq-client">Client</label><input id="rq-client" value="All Clients" /></div>
       <div class="field"><label for="rq-doc">One-Page Doc URL</label><input id="rq-doc" type="url" placeholder="https://…" /></div>
       <div class="field field-full"><label for="rq-sum">Short Scope</label><textarea id="rq-sum" placeholder="Key problem, user flow & acceptance criteria…"></textarea></div>
@@ -367,7 +367,7 @@ function openNewSalesModal() {
       <div class="field"><label for="sl-date">Committed Onboarding Date</label><input id="sl-date" type="date" required value="${todayISO()}" /></div>
       <div class="field field-full"><label for="sl-feat">Requested Feature</label><input id="sl-feat" required placeholder="e.g. Sibling fee concession import" /></div>
       <div class="field"><label for="sl-prod">Product</label><select id="sl-prod">${PRODUCTS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
-      <div class="field"><label for="sl-usp">USP</label><select id="sl-usp">${USPS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
+      <div class="field"><label for="sl-usp">USP</label><select id="sl-usp">${USP_OPTIONS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
       <div class="field"><label for="sl-sup">Supported Right Now?</label><select id="sl-sup"><option value="No">No (Blocker)</option><option value="Partial">Partial (Blocker)</option><option value="Yes">Yes</option></select></div>
       <div class="field"><label for="sl-own">Assigned Owner</label><select id="sl-own">${state.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div>
       <div class="field field-full"><label for="sl-notes">Notes</label><textarea id="sl-notes" placeholder="Sales commitment or escalation details…"></textarea></div>

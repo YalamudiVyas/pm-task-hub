@@ -1,7 +1,7 @@
 import { analyzeGraph, wouldCreateCycle } from './graph.js';
 import {
   PRODUCTS,
-  USPS,
+  USP_OPTIONS,
   TASK_CATEGORIES,
   getP0TimerState,
   getTaskFlags,
@@ -82,7 +82,7 @@ export function renderTaskDrawer(drawerEl, state, taskId, ctx) {
           <div class="field">
             <label for="dr-usp">USP</label>
             <select id="dr-usp">
-              ${USPS.map((u) => `<option value="${esc(u)}" ${task.usp === u ? 'selected' : ''}>${esc(u)}</option>`).join('')}
+              ${USP_OPTIONS.map((u) => `<option value="${esc(u)}" ${task.usp === u ? 'selected' : ''}>${esc(u)}</option>`).join('')}
             </select>
           </div>
           <div class="field">

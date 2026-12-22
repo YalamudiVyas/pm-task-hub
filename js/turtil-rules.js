@@ -23,6 +23,8 @@ export const USPS = [
   'Onboarding Agent',
 ];
 
+export const USP_OPTIONS = [...USPS, 'Others'];
+
 export const TASK_CATEGORIES = [
   'Onboarding Agent P0',
   'Clients & Sales',

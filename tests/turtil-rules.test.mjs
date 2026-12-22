@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   P0_SLA_MS,
+  USPS,
+  USP_OPTIONS,
   DAILY_CHECKPOINTS,
   getP0TimerState,
   getTaskFlags,
@@ -15,6 +17,12 @@ import {
   buildSchoolFollowupMessage,
   toCSV,
 } from '../js/turtil-rules.js';
+
+test('USP_OPTIONS includes Others while core USPS stays 5', () => {
+  assert.equal(USPS.length, 5);
+  assert.equal(USP_OPTIONS.length, 6);
+  assert.equal(USP_OPTIONS.includes('Others'), true);
+});
 
 test('SharePoint school flags catch remarks conflict, KT difficulty, missing follow-up, and overdue dates', () => {
   const conflictFlags = getSchoolUsageFlags(
