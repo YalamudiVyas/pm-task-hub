@@ -1,4 +1,5 @@
 import { store } from './store.js';
+import { cloud } from './cloud.js';
 import {
   PRODUCTS,
   USPS,
@@ -741,6 +742,64 @@ document.addEventListener('keydown', (e) => {
   else if (e.key.toLowerCase() === 's') { e.preventDefault(); ctx.copySathwikReport(); }
 });
 
+const cloudDot = document.getElementById('cloud-status-dot');
+const cloudText = document.getElementById('cloud-status-text');
+const cloudBtn = document.getElementById('btn-cloud-auth');
+const cloudErr = document.getElementById('cloud-error-msg');
+
+function updateCloudUI({ status, message, email }) {
+  cloudDot.className = 'dot-live';
+  if (status === 'signed_out') {
+    cloudDot.classList.add('dot-local');
+    cloudText.textContent = 'Local only — sign in to sync';
+    cloudBtn.textContent = 'Sign in with Google';
+    cloudBtn.disabled = false;
+  } else if (status === 'connecting') {
+    cloudDot.classList.add('dot-syncing');
+    cloudText.textContent = 'Connecting to Firebase…';
+    cloudBtn.textContent = 'Connecting…';
+    cloudBtn.disabled = true;
+  } else if (status === 'syncing') {
+    cloudDot.classList.add('dot-syncing');
+    cloudText.textContent = 'Saving to cloud…';
+    cloudBtn.textContent = 'Sign out';
+    cloudBtn.disabled = false;
+  } else if (status === 'synced') {
+    cloudDot.classList.add('dot-synced');
+    const shortEmail = email ? email.split('@')[0] : 'Synced';
+    cloudText.textContent = `Synced · ${shortEmail}`;
+    cloudText.title = email || 'Synced with Firestore';
+    cloudBtn.textContent = 'Sign out';
+    cloudBtn.disabled = false;
+  } else {
+    cloudDot.classList.add('dot-error');
+    cloudText.textContent = email ? `Sync paused (${email.split('@')[0]})` : 'Sync error';
+    cloudBtn.textContent = email ? 'Sign out' : 'Retry Sign In';
+    cloudBtn.disabled = false;
+  }
+
+  if (message) {
+    cloudErr.textContent = message;
+    cloudErr.hidden = false;
+  } else {
+    cloudErr.hidden = true;
+    cloudErr.textContent = '';
+  }
+}
+
+cloudBtn.addEventListener('click', () => {
+  if (cloud.user) cloud.signOut();
+  else cloud.signIn();
+});
+
 store.subscribe(render);
+store.onLocalChange((nextState) => cloud.scheduleSave(nextState));
+
+cloud.init({
+  onStatus: updateCloudUI,
+  onRemoteState: (remoteState) => store.applyRemoteState(remoteState),
+  getLocalState: () => store.getState(),
+});
+
 render();
 setInterval(updateLiveTimers, 1000);

@@ -79,6 +79,7 @@ class WorkspaceStore {
   constructor() {
     this.state = loadInitialState();
     this.listeners = new Set();
+    this.localChangeListeners = new Set();
     this.undoSnapshot = null;
     this.undoLabel = '';
   }
@@ -92,13 +93,26 @@ class WorkspaceStore {
     return () => this.listeners.delete(fn);
   }
 
-  emit() {
+  onLocalChange(fn) {
+    this.localChangeListeners.add(fn);
+    return () => this.localChangeListeners.delete(fn);
+  }
+
+  emit(fromRemote = false) {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
     } catch {
       // Ignore storage quota or private browsing errors gracefully.
     }
     for (const fn of this.listeners) fn(this.state);
+    if (!fromRemote) {
+      for (const fn of this.localChangeListeners) fn(this.state);
+    }
+  }
+
+  applyRemoteState(remoteState) {
+    this.state = normalizeState(remoteState);
+    this.emit(true);
   }
 
   captureUndo(label) {

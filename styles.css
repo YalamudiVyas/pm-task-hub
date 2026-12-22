@@ -2214,3 +2214,40 @@ kbd {
     padding: 10px 16px;
   }
 }
+
+/* Cloud Sync Widget */
+.cloud-sync-box {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dot-local {
+  background: #a1a1aa;
+}
+
+.dot-syncing {
+  background: #d97706;
+}
+
+.dot-synced {
+  background: var(--ok-fg);
+}
+
+.dot-error {
+  background: var(--risk-fg);
+}
+
+.cloud-error-msg {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--risk-fg);
+  background: var(--risk-bg);
+  border: 1px solid var(--risk-border);
+  border-radius: 5px;
+  padding: 5px 7px;
+}

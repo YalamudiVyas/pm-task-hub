@@ -106,9 +106,15 @@
         </nav>
 
         <div class="sidebar-footer">
-          <div class="storage-note">
-            <span class="dot-live" aria-hidden="true"></span>
-            Saved locally &middot; Sheets CSV ready
+          <div class="cloud-sync-box" id="cloud-sync-box">
+            <div class="storage-note" id="cloud-status-line">
+              <span class="dot-live dot-local" id="cloud-status-dot" aria-hidden="true"></span>
+              <span id="cloud-status-text">Local only (sign in to sync)</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-cloud-auth" style="width:100%;height:30px;font-size:12px;">
+              Sign in with Google
+            </button>
+            <div class="cloud-error-msg" id="cloud-error-msg" hidden></div>
           </div>
           <div class="footer-actions">
             <button type="button" class="ghost-mini" id="btn-export-json" title="Backup workspace JSON">JSON</button>
