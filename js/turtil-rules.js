@@ -158,6 +158,52 @@ export function getP0TimerState(task, now = Date.now()) {
 }
 
 /**
+ * Automatic carry-forward follow-up state for a task (keeps binary Done/Not Done status intact).
+ * Uses followUpDate if set, otherwise falls back to dueDate.
+ * Any Not Done task with target date earlier than today automatically rolls into today's list
+ * as MISSED ("Missed · Follow Up") while preserving the original date.
+ */
+export function getTaskFollowUpState(task, now = new Date()) {
+  if (!task || task.status === 'Done') return null;
+  const targetDate = task.followUpDate || task.dueDate || '';
+  if (!targetDate) return null;
+
+  const refDate = now instanceof Date ? now : new Date(now);
+  const delta = daysUntilDate(targetDate, refDate);
+  if (delta === null) return null;
+
+  if (delta < 0) {
+    const daysLate = Math.abs(delta);
+    return {
+      code: 'MISSED',
+      kind: 'risk',
+      daysLate,
+      targetDate,
+      label: `Missed · Follow Up (${daysLate}d late)`,
+      shortLabel: 'Missed · Follow Up',
+    };
+  }
+  if (delta === 0) {
+    return {
+      code: 'DUE_TODAY',
+      kind: 'warn',
+      daysLate: 0,
+      targetDate,
+      label: 'Due Today · Follow Up',
+      shortLabel: 'Due · Follow Up',
+    };
+  }
+  return {
+    code: 'UPCOMING',
+    kind: 'teal',
+    daysLate: 0,
+    targetDate,
+    label: `Follow-up in ${delta}d`,
+    shortLabel: `In ${delta}d`,
+  };
+}
+
+/**
  * Automatic flags for Tasks & P0 Log rows.
  */
 export function getTaskFlags(task, now = new Date()) {
@@ -187,11 +233,11 @@ export function getTaskFlags(task, now = new Date()) {
     flags.push({ kind: 'risk', code: 'BLOCKED', label: `Blocked: ${task.externalBlocker.waitingOn}` });
   }
 
-  const dueDelta = daysUntilDate(task.dueDate, now instanceof Date ? now : new Date(nowMs));
-  if (dueDelta !== null && dueDelta < 0) {
-    flags.push({ kind: 'risk', code: 'OVERDUE', label: `${Math.abs(dueDelta)}d overdue` });
-  } else if (dueDelta === 0) {
-    flags.push({ kind: 'warn', code: 'DUE_TODAY', label: 'Due Today' });
+  const followUp = getTaskFollowUpState(task, now instanceof Date ? now : new Date(nowMs));
+  if (followUp?.code === 'MISSED') {
+    flags.push({ kind: 'risk', code: 'MISSED_FOLLOWUP', label: followUp.label });
+  } else if (followUp?.code === 'DUE_TODAY') {
+    flags.push({ kind: 'warn', code: 'DUE_TODAY', label: followUp.label });
   }
 
   return flags;
@@ -446,6 +492,23 @@ export function buildSathwikDailyReport(state, now = new Date()) {
     }
   }
 
+  const missedOrDueTasks = openTasks
+    .map((t) => ({ task: t, fu: getTaskFollowUpState(t, now) }))
+    .filter((x) => x.fu && (x.fu.code === 'MISSED' || x.fu.code === 'DUE_TODAY'))
+    .sort((a, b) => b.fu.daysLate - a.fu.daysLate);
+
+  lines.push('', `*5. Missed & Due Task Follow-Ups*`);
+  if (missedOrDueTasks.length === 0) {
+    lines.push('- No missed or due task follow-ups.');
+  } else {
+    for (const { task, fu } of missedOrDueTasks) {
+      const owner = byMember.get(task.ownerId)?.name || 'Unassigned';
+      lines.push(
+        `- [${fu.code === 'MISSED' ? `MISSED ${fu.daysLate}d` : 'DUE TODAY'}] ${task.id}: ${task.title} (${owner}) — orig ${fu.targetDate}`
+      );
+    }
+  }
+
   return lines.join('\n');
 }
 
@@ -486,6 +549,42 @@ export function buildMorningBriefing(state, now = new Date()) {
     `- Reqs awaiting Venu approval: ${needVenu.length} | Ready to tag Kumar & Ananya: ${needTag.length}`,
     `- Checkpoints today: 9:30 AM · 11:30 AM · 1:30 PM · 4:00 PM · 6:00 PM (wrap Report to Sathwik before 7:30 PM)`,
   ].join('\n');
+}
+
+/**
+ * Returns YYYY-MM-DD shifted by deltaDays from dateStr (or today).
+ */
+export function addDaysISO(dateStr, deltaDays = 1) {
+  const d = dateStr && dateStr.length === 10
+    ? new Date(`${dateStr}T00:00:00`)
+    : new Date();
+  d.setDate(d.getDate() + deltaDays);
+  return todayISO(d);
+}
+
+/**
+ * Collects all workspace items scheduled for a specific YYYY-MM-DD calendar date.
+ * When dateStr === todayStr, also returns carriedForwardTasks (missed open tasks from earlier dates).
+ */
+export function getCalendarDayItems(state, dateStr, todayStr = todayISO()) {
+  const tasks = (state.tasks || []).filter((t) => {
+    const primaryDate = t.followUpDate || t.dueDate || '';
+    return primaryDate === dateStr || t.dueDate === dateStr || t.followUpDate === dateStr;
+  });
+
+  const carriedForwardTasks =
+    dateStr === todayStr
+      ? (state.tasks || []).filter((t) => {
+          if (t.status === 'Done') return false;
+          const target = t.followUpDate || t.dueDate || '';
+          return Boolean(target) && target < todayStr;
+        })
+      : [];
+
+  const sales = (state.salesItems || []).filter((s) => s.onboardingDate === dateStr);
+  const schools = (state.schools || []).filter((sc) => sc.nextFollowUpDate === dateStr);
+
+  return { tasks, carriedForwardTasks, sales, schools };
 }
 
 /**

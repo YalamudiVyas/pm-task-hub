@@ -5,6 +5,7 @@ import {
   TASK_CATEGORIES,
   getP0TimerState,
   getTaskFlags,
+  getTaskFollowUpState,
 } from './turtil-rules.js';
 import {
   esc,
@@ -96,10 +97,24 @@ export function renderTaskDrawer(drawerEl, state, taskId, ctx) {
             </select>
           </div>
           <div class="field">
-            <label for="dr-due">Due / Target Date</label>
+            <label for="dr-due">Due Date</label>
             <input id="dr-due" type="date" value="${esc(task.dueDate || '')}" />
           </div>
-          <div class="field" style="justify-content:end;gap:6px;">
+          <div class="field">
+            <label for="dr-followup">Next Follow-Up Date</label>
+            <div style="display:flex;gap:6px;">
+              <input id="dr-followup" type="date" style="flex:1;min-width:0;" value="${esc(task.followUpDate || '')}" />
+              <button type="button" class="btn btn-secondary btn-sm" id="dr-tomorrow" title="Push follow-up to tomorrow" style="height:33px;">+1d</button>
+            </div>
+            ${(() => {
+              const fu = getTaskFollowUpState(task, now);
+              if (fu?.code === 'MISSED') {
+                return `<span style="font-size:11px;color:var(--risk-fg);font-weight:600;">Carried from ${esc(formatShortDate(fu.targetDate))} (${fu.daysLate}d late)</span>`;
+              }
+              return '';
+            })()}
+          </div>
+          <div class="field field-full" style="flex-direction:row;gap:14px;align-items:center;padding-top:2px;">
             <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="dr-req" ${task.hasOnePageReq ? 'checked' : ''} /> 1-Page Req Ready</label>
             <label class="checkbox-row" style="margin:0;"><input type="checkbox" id="dr-sales" ${task.salesBlocker ? 'checked' : ''} /> Sales Blocker</label>
           </div>
@@ -184,9 +199,14 @@ export function renderTaskDrawer(drawerEl, state, taskId, ctx) {
   bind('#dr-client', 'client', (v) => v.trim());
   bind('#dr-owner', 'ownerId');
   bind('#dr-due', 'dueDate');
+  bind('#dr-followup', 'followUpDate');
   bind('#dr-req', 'hasOnePageReq');
   bind('#dr-sales', 'salesBlocker');
   bind('#dr-notes', 'notes', (v) => v.trim());
+
+  drawerEl.querySelector('#dr-tomorrow')?.addEventListener('click', () => {
+    ctx.pushTaskFollowUpTomorrow(task.id);
+  });
 
   drawerEl.querySelector('#dr-add-dep-btn')?.addEventListener('click', () => {
     const id = drawerEl.querySelector('#dr-add-dep-select')?.value;

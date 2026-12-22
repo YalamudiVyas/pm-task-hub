@@ -2,6 +2,7 @@ import {
   TASK_CATEGORIES,
   getP0TimerState,
   getTaskFlags,
+  getTaskFollowUpState,
   toCSV,
 } from '../turtil-rules.js';
 import {
@@ -22,12 +23,22 @@ export function renderTurtilTasks(container, state, ctx) {
   const catFilter = ctx.taskCategory || 'All';
   const statusFilter = ctx.taskStatus || 'All';
   const prioFilter = ctx.taskPriority || 'All';
+  const dueOnly = Boolean(ctx.taskDueOnly);
   const query = ctx.search.trim().toLowerCase();
+
+  const missedOrDueCount = state.tasks.filter((t) => {
+    const fu = getTaskFollowUpState(t, now);
+    return fu && (fu.code === 'MISSED' || fu.code === 'DUE_TODAY');
+  }).length;
 
   const filtered = state.tasks.filter((t) => {
     if (catFilter !== 'All' && t.category !== catFilter) return false;
     if (statusFilter !== 'All' && t.status !== statusFilter) return false;
     if (prioFilter !== 'All' && t.priority !== prioFilter) return false;
+    if (dueOnly) {
+      const fu = getTaskFollowUpState(t, now);
+      if (!fu || (fu.code !== 'MISSED' && fu.code !== 'DUE_TODAY')) return false;
+    }
     if (query) {
       const owner = byMember.get(t.ownerId)?.name || '';
       const blob = `${t.id} ${t.title} ${t.category} ${t.product} ${t.usp} ${t.client} ${owner}`.toLowerCase();
@@ -37,20 +48,24 @@ export function renderTurtilTasks(container, state, ctx) {
   });
 
   const pOrder = { P0: 0, P1: 1, P2: 2 };
-  const sortByPriorityAndId = (a, b) => {
+  const sortByUrgency = (a, b) => {
+    const fa = getTaskFollowUpState(a, now);
+    const fb = getTaskFollowUpState(b, now);
+    const missDiff = (fb?.daysLate || 0) - (fa?.daysLate || 0);
     const pDiff = (pOrder[a.priority] ?? 2) - (pOrder[b.priority] ?? 2);
     if (pDiff !== 0) return pDiff;
+    if (missDiff !== 0) return missDiff;
     return a.id.localeCompare(b.id);
   };
 
-  const openTasks = filtered.filter((t) => t.status !== 'Done').sort(sortByPriorityAndId);
+  const openTasks = filtered.filter((t) => t.status !== 'Done').sort(sortByUrgency);
   const doneTasks = filtered.filter((t) => t.status === 'Done').sort((a, b) => {
     const aTime = a.completedAt ? new Date(a.completedAt).getTime() : 0;
     const bTime = b.completedAt ? new Date(b.completedAt).getTime() : 0;
-    return bTime - aTime || sortByPriorityAndId(a, b);
+    return bTime - aTime || a.id.localeCompare(b.id);
   });
 
-  const showDoneSection = statusFilter !== 'Not Done';
+  const showDoneSection = statusFilter !== 'Not Done' && !dueOnly;
   const showOpenSection = statusFilter !== 'Done';
   const completedExpanded = statusFilter === 'Done' ? true : ctx.showCompletedTasks !== false;
 
@@ -58,10 +73,12 @@ export function renderTurtilTasks(container, state, ctx) {
     const owner = byMember.get(t.ownerId);
     const timer = getP0TimerState(t, nowMs);
     const flags = getTaskFlags(t, now);
-    const dateLabel = isDoneSection ? (t.completedAt ? t.completedAt.slice(0, 10) : t.dueDate) : t.dueDate;
+    const fu = isDoneSection ? null : getTaskFollowUpState(t, now);
+    const dateLabel = isDoneSection ? (t.completedAt ? t.completedAt.slice(0, 10) : t.dueDate) : (t.followUpDate || t.dueDate);
+
     return `
-      <tr style="${isDoneSection ? 'background:var(--bg-subtle);' : ''}">
-        <td style="min-width:220px;max-width:280px;">
+      <tr style="${isDoneSection ? 'background:var(--bg-subtle);' : fu?.code === 'MISSED' ? 'background:#fff9f8;' : ''}">
+        <td style="min-width:210px;max-width:270px;">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap;">
             <span class="task-id">${esc(t.id)}</span>
             <span class="pill-stream">${esc(t.product)}</span>
@@ -79,15 +96,29 @@ export function renderTurtilTasks(container, state, ctx) {
             }
           </div>
         </td>
-        <td style="font-size:12.5px;color:var(--ink-secondary);max-width:130px;">${esc(t.client)}</td>
+        <td style="font-size:12.5px;color:var(--ink-secondary);max-width:120px;">${esc(t.client)}</td>
         <td>
           <span class="owner-cell">${renderAvatar(owner, 'sm')} <span style="font-size:12.5px;">${esc(owner?.name?.split(' ')[0] || 'Open')}</span></span>
         </td>
         <td>${renderStatusToggle(t.id, t.status, 'data-toggle-task')}</td>
-        <td style="max-width:170px;">${isDoneSection ? `<span class="flag-clear">Completed</span>` : renderFlags(flags)}</td>
-        <td class="due-tag ${isDoneSection ? 'muted' : ''}">${esc(formatShortDate(dateLabel))}</td>
+        <td style="max-width:185px;">${isDoneSection ? `<span class="flag-clear">Completed</span>` : renderFlags(flags)}</td>
+        <td class="due-tag ${isDoneSection ? 'muted' : fu?.code === 'MISSED' ? 'overdue' : fu?.code === 'DUE_TODAY' ? 'soon' : ''}" style="white-space:nowrap;">
+          ${esc(formatShortDate(dateLabel))}
+          ${
+            !isDoneSection && fu?.code === 'MISSED'
+              ? `<div style="font-size:10px;color:var(--risk-fg);font-weight:600;margin-top:2px;">Carried forward</div>`
+              : ''
+          }
+        </td>
         <td style="text-align:right;white-space:nowrap;">
-          <button type="button" class="btn btn-secondary btn-sm" data-escalate-task="${esc(t.id)}" title="Copy Sathwik update">Report</button>
+          <div style="display:inline-flex;gap:4px;">
+            ${
+              !isDoneSection && (fu?.code === 'MISSED' || fu?.code === 'DUE_TODAY')
+                ? `<button type="button" class="btn btn-ghost btn-sm" data-tomorrow-task="${esc(t.id)}" title="Push follow-up to tomorrow">+1d</button>`
+                : ''
+            }
+            <button type="button" class="btn btn-secondary btn-sm" data-escalate-task="${esc(t.id)}" title="Copy Sathwik update">Report</button>
+          </div>
         </td>
       </tr>
     `;
@@ -96,10 +127,13 @@ export function renderTurtilTasks(container, state, ctx) {
   container.innerHTML = `
     <div class="toolbar">
       <div class="filter-group" role="group" aria-label="Filter tasks by category">
+        <button type="button" class="chip ${dueOnly ? 'is-active' : ''}" id="btn-due-only-chip" style="${!dueOnly && missedOrDueCount > 0 ? 'border-color:var(--risk-border);color:var(--risk-fg);background:var(--risk-bg);' : ''}">
+          Due &amp; Missed Follow-Up (${missedOrDueCount})
+        </button>
         ${['All', ...TASK_CATEGORIES]
           .map((cat) => {
             const count = cat === 'All' ? state.tasks.length : state.tasks.filter((t) => t.category === cat).length;
-            return `<button type="button" class="chip ${catFilter === cat ? 'is-active' : ''}" data-cat="${esc(cat)}">${esc(cat)} (${count})</button>`;
+            return `<button type="button" class="chip ${!dueOnly && catFilter === cat ? 'is-active' : ''}" data-cat="${esc(cat)}">${esc(cat)} (${count})</button>`;
           })
           .join('')}
       </div>
@@ -129,8 +163,8 @@ export function renderTurtilTasks(container, state, ctx) {
           <section class="surface" aria-labelledby="open-tasks-heading">
             <div class="surface-header" style="padding:13px 18px;">
               <div>
-                <h2 class="surface-title" id="open-tasks-heading">Open Tasks — Not Done (${openTasks.length})</h2>
-                <p class="surface-sub">Sorted by priority (P0 first with live 2-hour SLA timer)</p>
+                <h2 class="surface-title" id="open-tasks-heading">${dueOnly ? `Due &amp; Missed Follow-Ups (${openTasks.length})` : `Open Tasks — Not Done (${openTasks.length})`}</h2>
+                <p class="surface-sub">Missed tasks automatically carry forward here with their original date until marked Done or rescheduled</p>
               </div>
             </div>
             <div class="table-wrap">
@@ -143,14 +177,14 @@ export function renderTurtilTasks(container, state, ctx) {
                     <th>Owner</th>
                     <th>Status</th>
                     <th>Auto Flags</th>
-                    <th>Due</th>
+                    <th>Due / Follow-Up</th>
                     <th style="text-align:right;">Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   ${
                     openTasks.length === 0
-                      ? `<tr><td colspan="8"><div class="empty-state"><strong>No open tasks</strong>All matching tasks are completed — or click "+ New Task" to add one.</div></td></tr>`
+                      ? `<tr><td colspan="8"><div class="empty-state"><strong>No open tasks</strong>${dueOnly ? 'No missed or due follow-ups today!' : 'All matching tasks are completed — or click "+ New Task" to add one.'}</div></td></tr>`
                       : openTasks.map((t) => renderTaskRow(t, false)).join('')
                   }
                 </tbody>
@@ -211,6 +245,11 @@ export function renderTurtilTasks(container, state, ctx) {
     }
   `;
 
+  container.querySelector('#btn-due-only-chip')?.addEventListener('click', () => {
+    ctx.taskDueOnly = !ctx.taskDueOnly;
+    ctx.rerender();
+  });
+
   container.querySelector('#btn-toggle-done-section')?.addEventListener('click', () => {
     ctx.showCompletedTasks = !completedExpanded;
     ctx.rerender();
@@ -218,6 +257,7 @@ export function renderTurtilTasks(container, state, ctx) {
 
   container.querySelectorAll('[data-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      ctx.taskDueOnly = false;
       ctx.taskCategory = btn.dataset.cat;
       ctx.rerender();
     });
@@ -237,7 +277,7 @@ export function renderTurtilTasks(container, state, ctx) {
 
   container.querySelector('#btn-export-tasks-csv')?.addEventListener('click', () => {
     const csv = toCSV(
-      ['ID', 'Title', 'Category', 'Product', 'USP', 'Client', 'Priority', 'Status', 'Owner', 'Due Date', 'Reported At', 'Flags', 'Notes'],
+      ['ID', 'Title', 'Category', 'Product', 'USP', 'Client', 'Priority', 'Status', 'Owner', 'Due Date', 'Follow-Up Date', 'Follow-Up State', 'Reported At', 'Flags', 'Notes'],
       state.tasks.map((t) => [
         t.id,
         t.title,
@@ -249,6 +289,8 @@ export function renderTurtilTasks(container, state, ctx) {
         t.status,
         byMember.get(t.ownerId)?.name || '',
         t.dueDate,
+        t.followUpDate || '',
+        getTaskFollowUpState(t, new Date())?.label || 'Completed',
         t.reportedAt,
         getTaskFlags(t, new Date()).map((f) => f.label).join('; '),
         t.notes,
@@ -264,6 +306,10 @@ export function renderTurtilTasks(container, state, ctx) {
 
   container.querySelectorAll('[data-toggle-task]').forEach((btn) => {
     btn.addEventListener('click', () => ctx.toggleTaskStatus(btn.dataset.toggleTask));
+  });
+
+  container.querySelectorAll('[data-tomorrow-task]').forEach((btn) => {
+    btn.addEventListener('click', () => ctx.pushTaskFollowUpTomorrow(btn.dataset.tomorrowTask));
   });
 
   container.querySelectorAll('[data-escalate-task]').forEach((btn) => {

@@ -7,16 +7,66 @@ import {
   USP_OPTIONS,
   DAILY_CHECKPOINTS,
   getP0TimerState,
+  getTaskFollowUpState,
   getTaskFlags,
   getRequirementFlags,
   getSalesBlockerFlags,
   getSchoolUsageFlags,
+  getCalendarDayItems,
+  addDaysISO,
   buildP0EscalationText,
   buildSathwikDailyReport,
   buildTeamsTagMessage,
   buildSchoolFollowupMessage,
   toCSV,
 } from '../js/turtil-rules.js';
+
+test('getTaskFollowUpState carries missed tasks forward and preserves original date', () => {
+  const ref = new Date('2026-12-22T12:00:00');
+  const missed = getTaskFollowUpState({ status: 'Not Done', dueDate: '2026-12-20', followUpDate: '' }, ref);
+  assert.equal(missed.code, 'MISSED');
+  assert.equal(missed.daysLate, 2);
+  assert.equal(missed.targetDate, '2026-12-20');
+  assert.match(missed.label, /Missed · Follow Up/);
+
+  const dueToday = getTaskFollowUpState({ status: 'Not Done', dueDate: '2026-12-20', followUpDate: '2026-12-22' }, ref);
+  assert.equal(dueToday.code, 'DUE_TODAY');
+  assert.match(dueToday.label, /Due Today · Follow Up/);
+
+  const upcoming = getTaskFollowUpState({ status: 'Not Done', dueDate: '2026-12-25' }, ref);
+  assert.equal(upcoming.code, 'UPCOMING');
+
+  const done = getTaskFollowUpState({ status: 'Done', dueDate: '2026-12-20' }, ref);
+  assert.equal(done, null);
+
+  const flags = getTaskFlags({ status: 'Not Done', priority: 'P1', dueDate: '2026-12-21' }, ref);
+  assert.ok(flags.some((f) => f.code === 'MISSED_FOLLOWUP' && f.label.includes('Missed · Follow Up')));
+});
+
+test('getCalendarDayItems groups tasks, carried-forward missed tasks, sales, and schools', () => {
+  const state = {
+    tasks: [
+      { id: 'T1', status: 'Not Done', dueDate: '2026-12-21', followUpDate: '' },
+      { id: 'T2', status: 'Not Done', dueDate: '2026-12-22', followUpDate: '' },
+      { id: 'T3', status: 'Done', dueDate: '2026-12-20', followUpDate: '' },
+      { id: 'T4', status: 'Not Done', dueDate: '2026-12-25', followUpDate: '2026-12-22' },
+    ],
+    salesItems: [{ id: 'S1', onboardingDate: '2026-12-22' }],
+    schools: [{ id: 'SC1', nextFollowUpDate: '2026-12-22' }],
+  };
+
+  const todayItems = getCalendarDayItems(state, '2026-12-22', '2026-12-22');
+  assert.deepEqual(todayItems.tasks.map((t) => t.id), ['T2', 'T4']);
+  assert.deepEqual(todayItems.carriedForwardTasks.map((t) => t.id), ['T1']);
+  assert.equal(todayItems.sales.length, 1);
+  assert.equal(todayItems.schools.length, 1);
+
+  const otherDay = getCalendarDayItems(state, '2026-12-21', '2026-12-22');
+  assert.deepEqual(otherDay.tasks.map((t) => t.id), ['T1']);
+  assert.equal(otherDay.carriedForwardTasks.length, 0);
+
+  assert.equal(addDaysISO('2026-12-22', 1), '2026-12-23');
+});
 
 test('USP_OPTIONS separates Content and Branding Page and includes Others', () => {
   assert.equal(USPS.length, 6);

@@ -7,12 +7,14 @@ import {
   DAILY_CHECKPOINTS,
   getISTMinutesNow,
   getP0TimerState,
+  getTaskFollowUpState,
   getRequirementFlags,
   buildP0EscalationText,
   buildSathwikDailyReport,
   buildTeamsTagMessage,
   buildMorningBriefing,
   buildSchoolFollowupMessage,
+  addDaysISO,
   todayISO,
 } from './turtil-rules.js';
 import { esc, copyText, downloadFile } from './ui.js';
@@ -23,6 +25,7 @@ import { renderSalesView } from './views/sales.js';
 import { renderUsageView } from './views/usage.js';
 import { renderDepsAndTeam } from './views/deps-team.js';
 import { renderTaskDrawer } from './drawer.js';
+import { renderCalendarModal } from './calendar.js';
 
 const VIEW_META = {
   dashboard: {
@@ -57,10 +60,17 @@ const appState = {
   taskCategory: 'All',
   taskStatus: 'All',
   taskPriority: 'All',
+  taskDueOnly: false,
   showCompletedTasks: true,
   depsTeamTab: 'map',
   mapFocusId: null,
   drawerTaskId: null,
+  calendar: {
+    open: false,
+    year: new Date().getFullYear(),
+    month: new Date().getMonth(),
+    selectedDate: todayISO(),
+  },
 };
 
 const viewRoot = document.getElementById('view-root');
@@ -184,6 +194,11 @@ function updateChrome(state) {
     (s) => s.status === 'Not Done' && s.onboardingDate && s.featureSupported !== 'Yes'
   ).length;
   const staleSchools = state.schools.filter((s) => s.lastUpdated !== today).length;
+  const nowDate = new Date(nowMs);
+  const dueOrMissedTasks = state.tasks.filter((t) => {
+    const fu = getTaskFollowUpState(t, nowDate);
+    return fu && (fu.code === 'MISSED' || fu.code === 'DUE_TODAY');
+  }).length;
 
   const setBadge = (id, count) => {
     const el = document.getElementById(id);
@@ -195,6 +210,7 @@ function updateChrome(state) {
   setBadge('nav-badge-req', reqActions);
   setBadge('nav-badge-sales', salesBlockers);
   setBadge('nav-badge-usage', staleSchools);
+  setBadge('cal-topbar-badge', dueOrMissedTasks);
 
   const vm = VIEW_META[appState.view] || VIEW_META.dashboard;
   document.getElementById('page-title').textContent = vm.title;
@@ -231,11 +247,29 @@ function closeDrawer() {
 }
 
 function closeModal() {
+  appState.calendar.open = false;
+  modalContent.classList.remove('modal-calendar');
   modalBackdrop.hidden = true;
   modalContent.innerHTML = '';
 }
 
+function openCalendarModal(presetDate = null) {
+  if (presetDate) {
+    const d = new Date(`${presetDate}T00:00:00`);
+    if (!Number.isNaN(d.getTime())) {
+      appState.calendar.year = d.getFullYear();
+      appState.calendar.month = d.getMonth();
+      appState.calendar.selectedDate = presetDate;
+    }
+  }
+  appState.calendar.open = true;
+  modalBackdrop.hidden = false;
+  renderCalendarModal(modalContent, store.getState(), appState.calendar, ctx);
+}
+
 function showModal(title, bodyHtml, onBind, submitLabel = 'Save') {
+  appState.calendar.open = false;
+  modalContent.classList.remove('modal-calendar');
   modalContent.innerHTML = `
     <div class="modal-header">
       <h2 id="modal-title" style="font-size:17px;">${esc(title)}</h2>
@@ -255,8 +289,9 @@ function showModal(title, bodyHtml, onBind, submitLabel = 'Save') {
   onBind(modalContent.querySelector('#modal-form'));
 }
 
-function openNewTaskModal() {
+function openNewTaskModal(presetDate = null) {
   const state = store.getState();
+  const initialDate = typeof presetDate === 'string' && presetDate.length === 10 ? presetDate : todayISO();
   showModal(
     'New Task / P0 Issue',
     `<div class="drawer-fields">
@@ -267,8 +302,9 @@ function openNewTaskModal() {
       <div class="field"><label for="nt-usp">USP</label><select id="nt-usp">${USP_OPTIONS.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select></div>
       <div class="field"><label for="nt-client">Client / School</label><input id="nt-client" placeholder="e.g. All Clients" value="All Clients" /></div>
       <div class="field"><label for="nt-owner">Owner</label><select id="nt-owner">${state.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div>
-      <div class="field"><label for="nt-due">Due Date</label><input id="nt-due" type="date" value="${todayISO()}" /></div>
-      <div class="field" style="justify-content:end;"><label class="checkbox-row" style="margin:0;"><input type="checkbox" id="nt-sales" /> Sales onboarding blocker</label></div>
+      <div class="field"><label for="nt-due">Due Date</label><input id="nt-due" type="date" value="${initialDate}" /></div>
+      <div class="field"><label for="nt-followup">Follow-Up Date (optional)</label><input id="nt-followup" type="date" value="${initialDate}" /></div>
+      <div class="field field-full"><label class="checkbox-row" style="margin:0;"><input type="checkbox" id="nt-sales" /> Sales onboarding blocker</label></div>
       <div class="field field-full"><label for="nt-notes">Notes</label><textarea id="nt-notes" placeholder="Context, reproduction steps, or client commitment…"></textarea></div>
     </div>`,
     (form) => {
@@ -284,6 +320,7 @@ function openNewTaskModal() {
           client: form.querySelector('#nt-client').value,
           ownerId: form.querySelector('#nt-owner').value,
           dueDate: form.querySelector('#nt-due').value,
+          followUpDate: form.querySelector('#nt-followup').value,
           salesBlocker: form.querySelector('#nt-sales').checked,
           notes: form.querySelector('#nt-notes').value,
         });
@@ -516,6 +553,8 @@ const ctx = {
   set taskStatus(v) { appState.taskStatus = v; },
   get taskPriority() { return appState.taskPriority; },
   set taskPriority(v) { appState.taskPriority = v; },
+  get taskDueOnly() { return appState.taskDueOnly; },
+  set taskDueOnly(v) { appState.taskDueOnly = Boolean(v); },
   get showCompletedTasks() { return appState.showCompletedTasks; },
   set showCompletedTasks(v) { appState.showCompletedTasks = v; },
   get depsTeamTab() { return appState.depsTeamTab; },
@@ -528,6 +567,8 @@ const ctx = {
     if (opts.taskPriority) appState.taskPriority = opts.taskPriority;
     if (opts.taskStatus) appState.taskStatus = opts.taskStatus;
     if (opts.taskCategory) appState.taskCategory = opts.taskCategory;
+    if (opts.taskDueOnly !== undefined) appState.taskDueOnly = Boolean(opts.taskDueOnly);
+    else if (view === 'tasks' && !opts.taskPriority && !opts.taskStatus) appState.taskDueOnly = false;
     closeMobileSidebar();
     render();
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -542,7 +583,37 @@ const ctx = {
   openNewSalesModal,
   openNewSchoolModal,
   openAddMemberModal,
+  openCalendarModal,
+  closeCalendar: closeModal,
+  openNewTaskModalForDate(dateStr) {
+    openNewTaskModal(dateStr);
+  },
+  selectCalendarDate(dateStr) {
+    appState.calendar.selectedDate = dateStr;
+    renderCalendarModal(modalContent, store.getState(), appState.calendar, ctx);
+  },
+  shiftCalendarMonth(delta) {
+    let m = appState.calendar.month + delta;
+    let y = appState.calendar.year;
+    if (m < 0) { m = 11; y -= 1; }
+    else if (m > 11) { m = 0; y += 1; }
+    appState.calendar.year = y;
+    appState.calendar.month = m;
+    renderCalendarModal(modalContent, store.getState(), appState.calendar, ctx);
+  },
+  goCalendarToday() {
+    const now = new Date();
+    appState.calendar.year = now.getFullYear();
+    appState.calendar.month = now.getMonth();
+    appState.calendar.selectedDate = todayISO(now);
+    renderCalendarModal(modalContent, store.getState(), appState.calendar, ctx);
+  },
 
+  pushTaskFollowUpTomorrow(id) {
+    const tomorrow = addDaysISO(todayISO(), 1);
+    const updated = store.updateTask(id, { followUpDate: tomorrow });
+    if (updated) showToast(`${id} follow-up moved to ${tomorrow}`);
+  },
   toggleTaskStatus(id) {
     const t = store.toggleTaskStatus(id);
     if (t) showToast(`${t.id} marked ${t.status}`);
@@ -681,6 +752,10 @@ function render() {
       closeDrawer();
     }
   }
+
+  if (appState.calendar.open) {
+    renderCalendarModal(modalContent, state, appState.calendar, ctx);
+  }
 }
 
 document.querySelectorAll('.nav-item').forEach((btn) =>
@@ -700,7 +775,8 @@ searchInput.addEventListener('input', (e) => {
   render();
 });
 
-document.getElementById('btn-new-task').addEventListener('click', openNewTaskModal);
+document.getElementById('btn-new-task').addEventListener('click', () => openNewTaskModal());
+document.getElementById('btn-open-calendar').addEventListener('click', () => openCalendarModal());
 document.getElementById('btn-report-sathwik').addEventListener('click', () => ctx.copySathwikReport());
 document.getElementById('btn-download-ics').addEventListener('click', downloadISTRemindersICS);
 
@@ -742,6 +818,7 @@ document.addEventListener('keydown', (e) => {
   if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === '/') { e.preventDefault(); searchInput.focus(); }
   else if (e.key.toLowerCase() === 'n') { e.preventDefault(); openNewTaskModal(); }
+  else if (e.key.toLowerCase() === 'c') { e.preventDefault(); openCalendarModal(); }
   else if (e.key.toLowerCase() === 's') { e.preventDefault(); ctx.copySathwikReport(); }
 });
 

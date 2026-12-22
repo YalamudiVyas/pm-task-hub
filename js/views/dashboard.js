@@ -5,6 +5,7 @@ import {
   getNextCheckpointId,
   getP0TimerState,
   getTaskFlags,
+  getTaskFollowUpState,
   getRequirementFlags,
   getSalesBlockerFlags,
   todayISO,
@@ -15,6 +16,7 @@ import {
   renderPriorityPill,
   renderStatusToggle,
   renderFlags,
+  formatShortDate,
 } from '../ui.js';
 
 export function renderDashboard(container, state, ctx) {
@@ -27,6 +29,8 @@ export function renderDashboard(container, state, ctx) {
   const doneTasks = state.tasks.filter((t) => t.status === 'Done');
   const openP0s = openTasks.filter((t) => t.priority === 'P0');
   const breachedP0s = openP0s.filter((t) => getP0TimerState(t, nowMs)?.shouldEscalate);
+  const missedFollowUps = openTasks.filter((t) => getTaskFollowUpState(t, now)?.code === 'MISSED');
+  const dueTodayFollowUps = openTasks.filter((t) => getTaskFollowUpState(t, now)?.code === 'DUE_TODAY');
   const salesBlockers = state.salesItems.filter(
     (s) => s.status === 'Not Done' && (s.featureSupported === 'No' || s.featureSupported === 'Partial') && s.onboardingDate
   );
@@ -38,17 +42,20 @@ export function renderDashboard(container, state, ctx) {
   const nextCpId = getNextCheckpointId(now);
   const checkedMap = state.routine?.checked || {};
 
-  // Priority queue: breached P0s first, then active P0s, then flagged Not Done tasks
+  // Priority queue: P0s first, then carried-forward missed follow-ups, then due today
   const queue = [...openTasks]
     .sort((a, b) => {
       const pOrder = { P0: 0, P1: 1, P2: 2 };
       const pDiff = (pOrder[a.priority] ?? 2) - (pOrder[b.priority] ?? 2);
       if (pDiff !== 0) return pDiff;
+      const fa = getTaskFollowUpState(a, now)?.daysLate || 0;
+      const fb = getTaskFollowUpState(b, now)?.daysLate || 0;
+      if (fb !== fa) return fb - fa;
       return getTaskFlags(b, now).length - getTaskFlags(a, now).length;
     })
     .slice(0, 6);
 
-  // 5-USP adoption across all schools
+  // 6-USP adoption across all schools
   const uspStats = USPS.map((usp) => {
     const count = state.schools.filter((s) => (s.activeUsps || []).includes(usp)).length;
     const pct = state.schools.length > 0 ? Math.round((count / state.schools.length) * 100) : 0;
@@ -63,10 +70,10 @@ export function renderDashboard(container, state, ctx) {
         <div class="metric-foot">${breachedP0s.length > 0 ? `${breachedP0s.length} breached &rarr; escalate to Sathwik` : 'All within 2-hour SLA'}</div>
       </button>
 
-      <button type="button" class="metric-card" data-nav="tasks" data-preset="not_done">
-        <div class="metric-label">Tasks (Done / Not Done)</div>
-        <div class="metric-value">${openTasks.length}</div>
-        <div class="metric-foot">${doneTasks.length} Done &middot; ${openTasks.length} Not Done</div>
+      <button type="button" class="metric-card" data-nav="tasks" data-preset="due">
+        <div class="metric-label">Due &amp; Missed Follow-Ups</div>
+        <div class="metric-value ${missedFollowUps.length > 0 ? 'is-risk' : dueTodayFollowUps.length > 0 ? 'is-warn' : 'is-ok'}">${missedFollowUps.length + dueTodayFollowUps.length}</div>
+        <div class="metric-foot">${missedFollowUps.length} missed (carried) &middot; ${dueTodayFollowUps.length} today</div>
       </button>
 
       <button type="button" class="metric-card" data-nav="sales">
@@ -78,7 +85,7 @@ export function renderDashboard(container, state, ctx) {
       <button type="button" class="metric-card" data-nav="usage">
         <div class="metric-label">Schools Reported Today</div>
         <div class="metric-value ${updatedTodayCount < state.schools.length ? 'is-warn' : 'is-ok'}">${updatedTodayCount}/${state.schools.length}</div>
-        <div class="metric-foot">${needTagCount > 0 ? `${needTagCount} req ready for @Kumar @Ananya` : `${pendingReqs.length} open reqs`}</div>
+        <div class="metric-foot">${doneTasks.length} Done &middot; ${openTasks.length} Not Done tasks</div>
       </button>
     </section>
 
@@ -87,8 +94,8 @@ export function renderDashboard(container, state, ctx) {
         <section class="surface" aria-labelledby="p0-queue-title">
           <div class="surface-header">
             <div>
-              <h2 class="surface-title" id="p0-queue-title">Priority P0s &amp; Active Follow-ups</h2>
-              <p class="surface-sub">Strict binary status (Done / Not Done) &middot; P0s past 2h flag for Sathwik</p>
+              <h2 class="surface-title" id="p0-queue-title">Priority P0s, Missed &amp; Due Follow-Ups</h2>
+              <p class="surface-sub">Missed tasks automatically carry forward here until marked Done or pushed forward</p>
             </div>
             <button type="button" class="btn btn-secondary btn-sm" data-nav="tasks">Full Log</button>
           </div>
@@ -101,8 +108,9 @@ export function renderDashboard(container, state, ctx) {
                       const owner = byMember.get(task.ownerId);
                       const timer = getP0TimerState(task, nowMs);
                       const flags = getTaskFlags(task, now);
+                      const fu = getTaskFollowUpState(task, now);
                       return `
-                        <article class="bottleneck-item">
+                        <article class="bottleneck-item" style="${fu?.code === 'MISSED' ? 'background:#fff9f8;' : ''}">
                           <div class="bottleneck-main" data-open-task="${esc(task.id)}">
                             <div class="bottleneck-head">
                               <span class="task-id">${esc(task.id)}</span>
@@ -118,10 +126,20 @@ export function renderDashboard(container, state, ctx) {
                               <span class="owner-cell">${renderAvatar(owner, 'sm')} ${esc(owner?.name || 'Open')}</span>
                               <span class="pill-stream">${esc(task.product)}</span>
                               <span class="pill-stream">${esc(task.client)}</span>
+                              ${
+                                fu?.code === 'MISSED'
+                                  ? `<span style="font-size:11.5px;color:var(--risk-fg);font-weight:600;">Carried from ${esc(formatShortDate(fu.targetDate))}</span>`
+                                  : ''
+                              }
                               ${renderFlags(flags)}
                             </div>
                           </div>
                           <div class="bottleneck-actions">
+                            ${
+                              fu?.code === 'MISSED' || fu?.code === 'DUE_TODAY'
+                                ? `<button type="button" class="btn btn-ghost btn-sm" data-tomorrow-task="${esc(task.id)}" title="Push follow-up to tomorrow">+1d</button>`
+                                : ''
+                            }
                             <button type="button" class="btn btn-secondary btn-sm" data-escalate-task="${esc(task.id)}" title="Copy Sathwik escalation text">Report</button>
                             ${renderStatusToggle(task.id, task.status, 'data-toggle-task')}
                           </div>
@@ -242,6 +260,7 @@ export function renderDashboard(container, state, ctx) {
       const opts = {};
       if (preset === 'p0') opts.taskPriority = 'P0';
       if (preset === 'not_done') opts.taskStatus = 'Not Done';
+      if (preset === 'due') opts.taskDueOnly = true;
       ctx.navigate(el.dataset.nav, opts);
     });
   });
@@ -252,6 +271,10 @@ export function renderDashboard(container, state, ctx) {
 
   container.querySelectorAll('[data-toggle-task]').forEach((btn) => {
     btn.addEventListener('click', () => ctx.toggleTaskStatus(btn.dataset.toggleTask));
+  });
+
+  container.querySelectorAll('[data-tomorrow-task]').forEach((btn) => {
+    btn.addEventListener('click', () => ctx.pushTaskFollowUpTomorrow(btn.dataset.tomorrowTask));
   });
 
   container.querySelectorAll('[data-escalate-task]').forEach((btn) => {
