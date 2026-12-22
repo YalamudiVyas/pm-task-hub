@@ -12,8 +12,51 @@ import {
   buildP0EscalationText,
   buildSathwikDailyReport,
   buildTeamsTagMessage,
+  buildSchoolFollowupMessage,
   toCSV,
 } from '../js/turtil-rules.js';
+
+test('SharePoint school flags catch remarks conflict, KT difficulty, missing follow-up, and overdue dates', () => {
+  const conflictFlags = getSchoolUsageFlags(
+    {
+      schoolName: 'ECIL Campus',
+      onboarded: 'YES',
+      usingNow: 'No',
+      ktGiven: 'Yes',
+      nextFollowUpDate: '2026-12-21',
+      followUpBy: 'Shreya',
+      lastUpdated: '2026-12-19',
+      notes: 'Teachers and management are using the software from today.',
+      status: 'Not Done',
+    },
+    '2026-12-22'
+  );
+  assert.ok(conflictFlags.some((f) => f.code === 'CHECK_CONFLICT'));
+  assert.ok(conflictFlags.some((f) => f.code === 'OVERDUE_FOLLOWUP'));
+
+  const ktFlags = getSchoolUsageFlags(
+    {
+      schoolName: 'Suchitra',
+      onboarded: 'YES',
+      usingNow: 'No',
+      ktGiven: 'Yes',
+      reasonNotUsing: 'Staff find it difficult',
+      needs: 'Fee upload',
+      status: 'Not Done',
+    },
+    '2026-12-22'
+  );
+  assert.ok(ktFlags.some((f) => f.code === 'KT_REFRESHER'));
+  assert.ok(ktFlags.some((f) => f.code === 'SCHOOL_NEEDS'));
+  assert.ok(ktFlags.some((f) => f.code === 'MISSING_FOLLOWUP'));
+
+  const msg = buildSchoolFollowupMessage(
+    [{ schoolName: 'Guntur School', city: 'Guntur', salesperson: 'Shreya/Koushik', onboarded: 'NO', usingNow: '', status: 'Not Done' }],
+    '2026-12-22'
+  );
+  assert.match(msg, /@Shreya @Koushik @Venu/);
+  assert.match(msg, /Guntur School/);
+});
 
 test('DAILY_CHECKPOINTS contains all 5 fixed times including 4:00 PM', () => {
   assert.deepEqual(

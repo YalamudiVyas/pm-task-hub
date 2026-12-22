@@ -11,6 +11,7 @@ import {
   buildSathwikDailyReport,
   buildTeamsTagMessage,
   buildMorningBriefing,
+  buildSchoolFollowupMessage,
   todayISO,
 } from './turtil-rules.js';
 import { esc, copyText, downloadFile } from './ui.js';
@@ -393,25 +394,45 @@ function openNewSalesModal() {
 
 function openNewSchoolModal() {
   showModal(
-    'Add Client School',
+    'Add School (SharePoint Columns)',
     `<div class="drawer-fields">
-      <div class="field"><label for="sc-client">Client Group</label><input id="sc-client" required placeholder="e.g. Narayana Group" /></div>
-      <div class="field"><label for="sc-name">School / Campus Name</label><input id="sc-name" required placeholder="e.g. Madhapur Branch" /></div>
-      <div class="field"><label for="sc-health">Daily Health</label><select id="sc-health"><option value="Active">Active</option><option value="Low Usage">Low Usage</option><option value="Onboarding">Onboarding</option><option value="Blocked">Blocked</option></select></div>
-      <div class="field field-full"><label for="sc-notes">Notes</label><input id="sc-notes" placeholder="Current adoption status or follow-up…" /></div>
+      <div class="field"><label for="sc-name">School Name</label><input id="sc-name" required placeholder="e.g. DPS Madhapur" /></div>
+      <div class="field"><label for="sc-city">City / Area</label><input id="sc-city" placeholder="e.g. Suchitra, Hyderabad" /></div>
+      <div class="field"><label for="sc-client">Client Group</label><input id="sc-client" placeholder="e.g. Client Group A" /></div>
+      <div class="field"><label for="sc-sales">Salesperson</label><input id="sc-sales" placeholder="e.g. Shreya / Venu / Koushik" /></div>
+      <div class="field"><label for="sc-contact">Contact &amp; Phone (local only)</label><input id="sc-contact" placeholder="Stays in your browser" /></div>
+      <div class="field"><label for="sc-onb">Onboarded?</label><select id="sc-onb"><option value="YES">YES</option><option value="NO">NO</option></select></div>
+      <div class="field"><label for="sc-use">Using it now?</label><select id="sc-use"><option value="No">No</option><option value="Yes">Yes</option><option value="">(Blank)</option></select></div>
+      <div class="field"><label for="sc-kt">KT given?</label><select id="sc-kt"><option value="Yes">Yes</option><option value="No">No</option></select></div>
+      <div class="field"><label for="sc-fdate">Next follow-up date</label><input id="sc-fdate" type="date" /></div>
+      <div class="field"><label for="sc-fby">Follow-up by</label><input id="sc-fby" placeholder="e.g. Shreya" /></div>
+      <div class="field field-full"><label for="sc-reason">Main reason if not using</label><input id="sc-reason" placeholder="e.g. Staff find it difficult" /></div>
+      <div class="field field-full"><label for="sc-needs">What the school needs</label><input id="sc-needs" placeholder="e.g. Previous fee transactions upload" /></div>
+      <div class="field"><label for="sc-health">Health</label><select id="sc-health"><option value="Active">Active</option><option value="Low Usage">Low Usage</option><option value="Onboarding">Onboarding</option><option value="Blocked">Blocked</option></select></div>
+      <div class="field"><label for="sc-notes">Remarks</label><input id="sc-notes" placeholder="Current notes…" /></div>
     </div>`,
     (form) => {
-      form.querySelector('#sc-client').focus();
+      form.querySelector('#sc-name').focus();
       form.addEventListener('submit', (e) => {
         e.preventDefault();
         const sc = store.addSchool({
-          client: form.querySelector('#sc-client').value,
           schoolName: form.querySelector('#sc-name').value,
+          city: form.querySelector('#sc-city').value,
+          client: form.querySelector('#sc-client').value,
+          salesperson: form.querySelector('#sc-sales').value,
+          contact: form.querySelector('#sc-contact').value,
+          onboarded: form.querySelector('#sc-onb').value,
+          usingNow: form.querySelector('#sc-use').value,
+          ktGiven: form.querySelector('#sc-kt').value,
+          nextFollowUpDate: form.querySelector('#sc-fdate').value,
+          followUpBy: form.querySelector('#sc-fby').value,
+          reasonNotUsing: form.querySelector('#sc-reason').value,
+          needs: form.querySelector('#sc-needs').value,
           health: form.querySelector('#sc-health').value,
           notes: form.querySelector('#sc-notes').value,
         });
         closeModal();
-        showToast(`Added ${sc.schoolName} under ${sc.client}`);
+        showToast(`Added ${sc.schoolName}`);
       });
     },
     'Add School'
@@ -584,11 +605,26 @@ const ctx = {
   },
 
   updateSchool(id, patch) { store.updateSchool(id, patch); },
+  markSchoolCheckedToday(id) {
+    store.markSchoolCheckedToday(id);
+    showToast(`Marked ${id} checked today`);
+  },
+  toggleSchoolStatus(id) {
+    const s = store.getState().schools.find((x) => x.id === id);
+    if (!s) return;
+    const next = s.status === 'Done' ? 'Not Done' : 'Done';
+    store.updateSchool(id, { status: next });
+    showToast(`${s.schoolName} marked ${next}`);
+  },
   toggleSchoolApp(id, app) { store.toggleSchoolApp(id, app); },
   toggleSchoolUsp(id, usp) { store.toggleSchoolUsp(id, usp); },
   deleteSchool(id) {
     store.deleteSchool(id);
     showUndoToast(`Removed ${id}`);
+  },
+  async copySchoolFollowup() {
+    const ok = await copyText(buildSchoolFollowupMessage(store.getState().schools, todayISO()));
+    showToast(ok ? 'Copied @Shreya @Koushik @Venu Teams follow-up' : 'Clipboard unavailable');
   },
 
   updateMember(id, patch) {

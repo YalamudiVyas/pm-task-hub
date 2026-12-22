@@ -7,7 +7,7 @@ import { createTurtilSeedState } from './seed.js';
 import { wouldCreateCycle } from './graph.js';
 import { todayISO, getISTMinutesNow } from './turtil-rules.js';
 
-const STORAGE_KEY = 'turtil-ops-hub:workspace:v2';
+const STORAGE_KEY = 'turtil-ops-hub:workspace:v3';
 
 function clone(val) {
   return JSON.parse(JSON.stringify(val));
@@ -25,7 +25,7 @@ function normalizeState(raw) {
       : { dateKey: istDate, checked: {} };
 
   return {
-    version: 2,
+    version: 3,
     project: raw.project || seed.project,
     members: raw.members,
     tasks: raw.tasks.map((t) => ({
@@ -43,7 +43,24 @@ function normalizeState(raw) {
     })),
     requirements: Array.isArray(raw.requirements) ? raw.requirements : seed.requirements,
     salesItems: Array.isArray(raw.salesItems) ? raw.salesItems : seed.salesItems,
-    schools: Array.isArray(raw.schools) ? raw.schools : seed.schools,
+    schools: Array.isArray(raw.schools)
+      ? raw.schools.map((s) => ({
+          ...s,
+          city: s.city || '',
+          salesperson: s.salesperson || '',
+          contact: s.contact || '',
+          onboarded: s.onboarded || 'YES',
+          usingNow: s.usingNow ?? 'No',
+          reasonNotUsing: s.reasonNotUsing || '',
+          needs: s.needs || '',
+          ktGiven: s.ktGiven || 'No',
+          nextFollowUpDate: s.nextFollowUpDate || '',
+          followUpBy: s.followUpBy || '',
+          status: s.status === 'Done' ? 'Done' : 'Not Done',
+          activeApps: Array.isArray(s.activeApps) ? s.activeApps : [],
+          activeUsps: Array.isArray(s.activeUsps) ? s.activeUsps : [],
+        }))
+      : seed.schools,
     routine,
   };
 }
@@ -327,17 +344,28 @@ class WorkspaceStore {
     });
   }
 
-  /* ---- Sheet 4: Client & School Usage ---- */
+  /* ---- Sheet 4: Client & School Usage (SharePoint-aligned) ---- */
   addSchool(data) {
     const id = this.nextId('SCH', this.state.schools, 0);
     const school = {
       id,
-      client: data.client.trim(),
+      client: (data.client || data.city || 'Other').trim(),
       schoolName: data.schoolName.trim(),
+      city: (data.city || '').trim(),
+      salesperson: (data.salesperson || '').trim(),
+      contact: (data.contact || '').trim(),
+      onboarded: data.onboarded || 'YES',
+      usingNow: data.usingNow ?? 'No',
+      reasonNotUsing: (data.reasonNotUsing || '').trim(),
+      needs: (data.needs || '').trim(),
+      ktGiven: data.ktGiven || 'No',
+      nextFollowUpDate: data.nextFollowUpDate || '',
+      followUpBy: (data.followUpBy || '').trim(),
+      status: data.status === 'Done' ? 'Done' : 'Not Done',
       activeApps: Array.isArray(data.activeApps) ? data.activeApps : ['Expertz Web'],
       activeUsps: Array.isArray(data.activeUsps) ? data.activeUsps : ['Admissions'],
       health: data.health || 'Active',
-      lastUpdated: todayISO(),
+      lastUpdated: data.lastUpdated || todayISO(),
       notes: (data.notes || '').trim(),
     };
     this.state.schools.unshift(school);
@@ -348,7 +376,15 @@ class WorkspaceStore {
   updateSchool(id, patch) {
     const sc = this.state.schools.find((s) => s.id === id);
     if (!sc) return null;
-    Object.assign(sc, patch, { lastUpdated: todayISO() });
+    Object.assign(sc, patch);
+    this.emit();
+    return sc;
+  }
+
+  markSchoolCheckedToday(id) {
+    const sc = this.state.schools.find((s) => s.id === id);
+    if (!sc) return null;
+    sc.lastUpdated = todayISO();
     this.emit();
     return sc;
   }

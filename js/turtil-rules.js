@@ -238,23 +238,88 @@ export function getSalesBlockerFlags(item, now = new Date()) {
 }
 
 /**
- * Automatic flags for Sheet 4: School Usage & Daily Report.
+ * Automatic flags for Sheet 4: School Usage & SharePoint Onboarding Tracker.
  */
 export function getSchoolUsageFlags(school, todayStr = todayISO()) {
   const flags = [];
-  if (school.lastUpdated !== todayStr) {
-    flags.push({ kind: 'warn', code: 'MISSING_TODAY', label: 'Not Updated Today' });
+  if (school.status === 'Done') return flags;
+
+  const refDate = new Date(`${todayStr}T00:00:00`);
+
+  if (school.onboarded === 'NO') {
+    flags.push({ kind: 'warn', code: 'NOT_ONBOARDED', label: 'Not Onboarded' });
   }
+
+  // Catch contradiction like ECIL/Neredmet: Using="No" but remarks say they started using it.
+  if (
+    String(school.usingNow || '').toLowerCase() === 'no' &&
+    /\busing\b.*\btoday\b|\bstarted using\b|\bare using\b/i.test(String(school.notes || ''))
+  ) {
+    flags.push({ kind: 'risk', code: 'CHECK_CONFLICT', label: 'Conflict: Remarks Say Using' });
+  }
+
+  if (school.needs && String(school.needs).trim()) {
+    flags.push({ kind: 'risk', code: 'SCHOOL_NEEDS', label: 'Action / Upload Needed' });
+  }
+
+  if (
+    String(school.ktGiven || '').toLowerCase() === 'yes' &&
+    /difficult|confus|hard|struggl/i.test(String(school.reasonNotUsing || ''))
+  ) {
+    flags.push({ kind: 'warn', code: 'KT_REFRESHER', label: 'Needs Refresher KT' });
+  }
+
+  if (!school.nextFollowUpDate || !String(school.followUpBy || '').trim()) {
+    flags.push({ kind: 'warn', code: 'MISSING_FOLLOWUP', label: 'Missing Date / Owner' });
+  } else {
+    const fDelta = daysUntilDate(school.nextFollowUpDate, refDate);
+    if (fDelta !== null && fDelta < 0) {
+      flags.push({ kind: 'risk', code: 'OVERDUE_FOLLOWUP', label: `Follow-up ${Math.abs(fDelta)}d late` });
+    } else if (fDelta === 0) {
+      flags.push({ kind: 'warn', code: 'FOLLOWUP_TODAY', label: 'Follow-up Today' });
+    }
+  }
+
+  if (school.lastUpdated !== todayStr) {
+    flags.push({ kind: 'warn', code: 'MISSING_TODAY', label: 'Not Checked Today' });
+  }
+
   const activeUspCount = Array.isArray(school.activeUsps) ? school.activeUsps.length : 0;
   if (activeUspCount < 3) {
     flags.push({ kind: 'warn', code: 'LOW_USP', label: `${activeUspCount}/5 USPs` });
   }
+
   if (school.health === 'Blocked') {
     flags.push({ kind: 'risk', code: 'SCHOOL_BLOCKED', label: 'Blocked' });
   } else if (school.health === 'Low Usage') {
     flags.push({ kind: 'warn', code: 'LOW_USAGE', label: 'Low Usage' });
   }
   return flags;
+}
+
+/**
+ * Generates a ready-to-paste Teams follow-up tagging Sales/Manager for school tracker gaps.
+ */
+export function buildSchoolFollowupMessage(schools, todayStr = todayISO()) {
+  const open = schools.filter((s) => s.status !== 'Done');
+  if (open.length === 0) return 'All schools are marked Done in the usage tracker.';
+  const lines = [
+    `Hi @Shreya @Koushik @Venu — quick update needed on the School Usage tracker (${todayStr}):`,
+  ];
+  open.forEach((sc, idx) => {
+    const flags = getSchoolUsageFlags(sc, todayStr).map((f) => f.label);
+    const label = `${sc.schoolName}${sc.city ? ` (${sc.city})` : ''}`;
+    const owner = sc.followUpBy || sc.salesperson || 'Unassigned';
+    const extra = sc.needs
+      ? `Needs: ${sc.needs}`
+      : sc.reasonNotUsing
+      ? `Reason: ${sc.reasonNotUsing}`
+      : '';
+    lines.push(
+      `${idx + 1}. **${label}** [${owner}] — Using: ${sc.usingNow || 'Blank'} | Onboarded: ${sc.onboarded || 'Blank'}${extra ? ` | ${extra}` : ''}${flags.length ? ` | Flags: ${flags.join(', ')}` : ''}`
+    );
+  });
+  return lines.join('\n');
 }
 
 /**
