@@ -43,7 +43,7 @@ const VIEW_META = {
   },
   usage: {
     title: 'School Usage (Daily Report)',
-    subtitle: 'Sheet 4 — per-client, all-schools status across 7 apps & 5 USPs',
+    subtitle: 'Sheet 4 — per-client, all-schools status across 7 apps & 6 USPs',
   },
   map: {
     title: 'Dependencies & Team',

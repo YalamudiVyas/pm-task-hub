@@ -18,9 +18,12 @@ import {
   toCSV,
 } from '../js/turtil-rules.js';
 
-test('USP_OPTIONS includes Others while core USPS stays 5', () => {
-  assert.equal(USPS.length, 5);
-  assert.equal(USP_OPTIONS.length, 6);
+test('USP_OPTIONS separates Content and Branding Page and includes Others', () => {
+  assert.equal(USPS.length, 6);
+  assert.equal(USPS.includes('Content'), true);
+  assert.equal(USPS.includes('Branding Page'), true);
+  assert.equal(USPS.includes('Content / Branding Page'), false);
+  assert.equal(USP_OPTIONS.length, 7);
   assert.equal(USP_OPTIONS.includes('Others'), true);
 });
 

@@ -19,7 +19,8 @@ export const USPS = [
   'Admissions',
   'Institution Desk',
   'Analytics',
-  'Content / Branding Page',
+  'Content',
+  'Branding Page',
   'Onboarding Agent',
 ];
 
@@ -294,7 +295,7 @@ export function getSchoolUsageFlags(school, todayStr = todayISO()) {
 
   const activeUspCount = Array.isArray(school.activeUsps) ? school.activeUsps.length : 0;
   if (activeUspCount < 3) {
-    flags.push({ kind: 'warn', code: 'LOW_USP', label: `${activeUspCount}/5 USPs` });
+    flags.push({ kind: 'warn', code: 'LOW_USP', label: `${activeUspCount}/${USPS.length} USPs` });
   }
 
   if (school.health === 'Blocked') {
@@ -410,7 +411,7 @@ export function buildSathwikDailyReport(state, now = new Date()) {
     }
   }
 
-  lines.push('', `*3. Client & School Usage (All Apps + 5 USPs)*`);
+  lines.push('', `*3. Client & School Usage (All Apps + ${USPS.length} USPs)*`);
   const byClient = new Map();
   for (const school of state.schools) {
     const key = school.client || 'Other';
@@ -424,7 +425,7 @@ export function buildSathwikDailyReport(state, now = new Date()) {
       const uspCount = (sc.activeUsps || []).length;
       const missingTag = sc.lastUpdated === dateStr ? '' : ' [Not updated today]';
       lines.push(
-        `  - ${sc.schoolName} [${sc.health}]${missingTag}: Apps(${apps}) | USPs ${uspCount}/5${sc.notes ? ` — ${sc.notes}` : ''}`
+        `  - ${sc.schoolName} [${sc.health}]${missingTag}: Apps(${apps}) | USPs ${uspCount}/${USPS.length}${sc.notes ? ` — ${sc.notes}` : ''}`
       );
     }
   }

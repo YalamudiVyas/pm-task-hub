@@ -24,6 +24,24 @@ function normalizeState(raw) {
       ? raw.routine
       : { dateKey: istDate, checked: {} };
 
+  const migrateSingleUsp = (usp, fallback = 'Institution Desk') => {
+    if (!usp) return fallback;
+    return usp === 'Content / Branding Page' ? 'Branding Page' : usp;
+  };
+  const migrateUspList = (list) => {
+    if (!Array.isArray(list)) return [];
+    const out = new Set();
+    for (const u of list) {
+      if (u === 'Content / Branding Page') {
+        out.add('Content');
+        out.add('Branding Page');
+      } else if (u) {
+        out.add(u);
+      }
+    }
+    return [...out];
+  };
+
   return {
     version: 3,
     project: raw.project || seed.project,
@@ -35,14 +53,18 @@ function normalizeState(raw) {
       ownerId: t.ownerId || t.assigneeId || raw.members[0]?.id || 'vyas',
       category: t.category || 'QA & Bugs',
       product: t.product || 'Expertz Web',
-      usp: t.usp || 'Institution Desk',
+      usp: migrateSingleUsp(t.usp),
       client: t.client || 'All Clients',
       blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy : [],
       hasOnePageReq: t.hasOnePageReq !== undefined ? Boolean(t.hasOnePageReq) : true,
       salesBlocker: Boolean(t.salesBlocker),
     })),
-    requirements: Array.isArray(raw.requirements) ? raw.requirements : seed.requirements,
-    salesItems: Array.isArray(raw.salesItems) ? raw.salesItems : seed.salesItems,
+    requirements: Array.isArray(raw.requirements)
+      ? raw.requirements.map((r) => ({ ...r, usp: migrateSingleUsp(r.usp) }))
+      : seed.requirements,
+    salesItems: Array.isArray(raw.salesItems)
+      ? raw.salesItems.map((s) => ({ ...s, usp: migrateSingleUsp(s.usp, 'Admissions') }))
+      : seed.salesItems,
     schools: Array.isArray(raw.schools)
       ? raw.schools.map((s) => ({
           ...s,
@@ -58,7 +80,7 @@ function normalizeState(raw) {
           followUpBy: s.followUpBy || '',
           status: s.status === 'Done' ? 'Done' : 'Not Done',
           activeApps: Array.isArray(s.activeApps) ? s.activeApps : [],
-          activeUsps: Array.isArray(s.activeUsps) ? s.activeUsps : [],
+          activeUsps: migrateUspList(s.activeUsps),
         }))
       : seed.schools,
     routine,

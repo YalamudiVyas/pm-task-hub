@@ -136,7 +136,7 @@ export function renderDashboard(container, state, ctx) {
         <section class="surface" aria-labelledby="usp-coverage-title">
           <div class="surface-header">
             <div>
-              <h2 class="surface-title" id="usp-coverage-title">Turtil 5-USP Adoption Across Schools</h2>
+              <h2 class="surface-title" id="usp-coverage-title">Turtil 6-USP Adoption Across Schools</h2>
               <p class="surface-sub">Live count from School Usage sheet (${state.schools.length} schools tracked)</p>
             </div>
             <button type="button" class="btn btn-ghost btn-sm" data-nav="usage">Update Usage</button>

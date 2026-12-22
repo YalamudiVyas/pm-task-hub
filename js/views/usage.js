@@ -146,7 +146,7 @@ export function renderUsageView(container, state, ctx) {
                         </div>
                       </div>
                       <div>
-                        <span style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-muted);display:block;margin-bottom:4px;">5 USPs Active</span>
+                        <span style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-muted);display:block;margin-bottom:4px;">6 USPs Active</span>
                         <div class="matrix-pills">
                           ${USPS.map((usp) => {
                             const on = (sc.activeUsps || []).includes(usp);
