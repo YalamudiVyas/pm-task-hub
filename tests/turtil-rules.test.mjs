@@ -23,6 +23,33 @@ import {
   toCSV,
 } from '../js/turtil-rules.js';
 
+test('In Progress items stay active in P0 timers, follow-ups, and Sathwik reports', () => {
+  const base = Date.parse('2026-12-23T09:00:00Z');
+  const task = {
+    id: 'TRT-99',
+    title: 'Driverz sync fix',
+    product: 'Driverz',
+    usp: 'Institution Desk',
+    category: 'Driverz / Transport',
+    priority: 'P0',
+    status: 'In Progress',
+    reportedAt: new Date(base).toISOString(),
+    dueDate: '2026-12-22',
+  };
+  const timer = getP0TimerState(task, base + 3 * 3600000);
+  assert.equal(timer.shouldEscalate, true);
+
+  const fu = getTaskFollowUpState(task, new Date('2026-12-23T12:00:00'));
+  assert.equal(fu.code, 'MISSED');
+
+  const report = buildSathwikDailyReport(
+    { members: [{ id: 'd', name: 'Dev' }], tasks: [task], salesItems: [], schools: [], requirements: [] },
+    new Date('2026-12-23T12:00:00Z')
+  );
+  assert.match(report, /1 In Progress/);
+  assert.match(report, /0 Not Done/);
+});
+
 test('getAttendanceStats calculates hours, late check-in, early out, overtime, and leave', () => {
   const onTime = getAttendanceStats({ date: '2026-12-23', checkIn: '09:55', checkOut: '19:35', mode: 'Office' });
   assert.equal(onTime.status, 'Complete');

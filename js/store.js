@@ -42,13 +42,19 @@ function normalizeState(raw) {
     return [...out];
   };
 
+  const normalizeStatus = (val) => {
+    if (val === 'Done' || val === 'done') return 'Done';
+    if (val === 'In Progress' || val === 'in_progress' || val === 'In progress') return 'In Progress';
+    return 'Not Done';
+  };
+
   return {
     version: 3,
     project: raw.project || seed.project,
     members: raw.members,
     tasks: raw.tasks.map((t) => ({
       ...t,
-      status: t.status === 'Done' || t.status === 'done' ? 'Done' : 'Not Done',
+      status: normalizeStatus(t.status),
       priority: t.priority === 'P0' || t.priority === 'P1' || t.priority === 'P2' ? t.priority : t.priority === 'critical' ? 'P0' : t.priority === 'high' ? 'P1' : 'P2',
       ownerId: t.ownerId || t.assigneeId || raw.members[0]?.id || 'vyas',
       category: t.category || 'QA & Bugs',
@@ -61,10 +67,10 @@ function normalizeState(raw) {
       salesBlocker: Boolean(t.salesBlocker),
     })),
     requirements: Array.isArray(raw.requirements)
-      ? raw.requirements.map((r) => ({ ...r, usp: migrateSingleUsp(r.usp) }))
+      ? raw.requirements.map((r) => ({ ...r, usp: migrateSingleUsp(r.usp), status: normalizeStatus(r.status) }))
       : seed.requirements,
     salesItems: Array.isArray(raw.salesItems)
-      ? raw.salesItems.map((s) => ({ ...s, usp: migrateSingleUsp(s.usp, 'Admissions') }))
+      ? raw.salesItems.map((s) => ({ ...s, usp: migrateSingleUsp(s.usp, 'Admissions'), status: normalizeStatus(s.status) }))
       : seed.salesItems,
     schools: Array.isArray(raw.schools)
       ? raw.schools.map((s) => ({
@@ -79,7 +85,7 @@ function normalizeState(raw) {
           ktGiven: s.ktGiven || 'No',
           nextFollowUpDate: s.nextFollowUpDate || '',
           followUpBy: s.followUpBy || '',
-          status: s.status === 'Done' ? 'Done' : 'Not Done',
+          status: normalizeStatus(s.status),
           activeApps: Array.isArray(s.activeApps) ? s.activeApps : [],
           activeUsps: migrateUspList(s.activeUsps),
         }))
@@ -174,7 +180,7 @@ class WorkspaceStore {
       client: (data.client || 'All Clients').trim(),
       ownerId: data.ownerId || this.state.members[0]?.id || 'vyas',
       priority: data.priority || 'P1',
-      status: data.status === 'Done' ? 'Done' : 'Not Done',
+      status: data.status === 'Done' ? 'Done' : data.status === 'In Progress' ? 'In Progress' : 'Not Done',
       reportedAt: data.reportedAt || new Date().toISOString(),
       completedAt: data.status === 'Done' ? new Date().toISOString() : null,
       dueDate: data.dueDate || todayISO(),
@@ -218,12 +224,17 @@ class WorkspaceStore {
     if (!task) return null;
     if (patch.status === 'Done' && task.status !== 'Done') {
       patch.completedAt = new Date().toISOString();
-    } else if (patch.status === 'Not Done' && task.status === 'Done') {
+    } else if (patch.status && patch.status !== 'Done' && task.status === 'Done') {
       patch.completedAt = null;
     }
     Object.assign(task, patch);
     this.emit();
     return task;
+  }
+
+  setTaskStatus(taskId, status) {
+    const valid = status === 'Done' || status === 'In Progress' ? status : 'Not Done';
+    return this.updateTask(taskId, { status: valid });
   }
 
   toggleTaskStatus(taskId) {

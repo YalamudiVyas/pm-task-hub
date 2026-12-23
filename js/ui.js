@@ -2,6 +2,8 @@
  * Shared UI helpers for safe HTML rendering, flags, avatars, and downloads.
  */
 
+export const WORK_STATUSES = ['Not Done', 'In Progress', 'Done'];
+
 export function esc(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -37,15 +39,25 @@ export function renderPriorityPill(priority) {
   return `<span class="pill ${cls}">${esc(priority)}</span>`;
 }
 
-export function renderStatusToggle(id, status, dataAttr = 'data-toggle-status') {
-  const isDone = status === 'Done';
+export function statusClass(status) {
+  if (status === 'Done') return 'is-done';
+  if (status === 'In Progress') return 'is-progress';
+  return 'is-open';
+}
+
+export function renderStatusSelect(id, status, dataAttr = 'data-set-status') {
+  const current = status === 'Done' ? 'Done' : status === 'In Progress' ? 'In Progress' : 'Not Done';
   return `
-    <button type="button" class="status-toggle ${isDone ? 'is-done' : 'is-open'}" ${dataAttr}="${esc(id)}" aria-pressed="${isDone}">
-      <span class="status-dot"></span>
-      ${isDone ? 'Done' : 'Not Done'}
-    </button>
+    <select class="status-pill-select ${statusClass(current)}" ${dataAttr}="${esc(id)}" aria-label="Status for ${esc(id)}">
+      ${WORK_STATUSES.map(
+        (s) => `<option value="${s}" ${current === s ? 'selected' : ''}>${s}</option>`
+      ).join('')}
+    </select>
   `;
 }
+
+// Backwards-compatible alias for any callers importing renderStatusToggle.
+export const renderStatusToggle = renderStatusSelect;
 
 export function renderFlags(flags) {
   if (!flags || flags.length === 0) return `<span class="flag-clear">Clear</span>`;

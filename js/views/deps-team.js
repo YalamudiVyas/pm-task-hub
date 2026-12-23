@@ -71,8 +71,8 @@ function renderTeamDirectory(container, state, ctx) {
     <div class="team-directory-grid">
       ${state.members
         .map((m) => {
-          const openCount = state.tasks.filter((t) => t.ownerId === m.id && t.status === 'Not Done').length;
-          const p0Count = state.tasks.filter((t) => t.ownerId === m.id && t.status === 'Not Done' && t.priority === 'P0').length;
+          const openCount = state.tasks.filter((t) => t.ownerId === m.id && t.status !== 'Done').length;
+          const p0Count = state.tasks.filter((t) => t.ownerId === m.id && t.status !== 'Done' && t.priority === 'P0').length;
           return `
             <article class="member-card">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
@@ -89,7 +89,7 @@ function renderTeamDirectory(container, state, ctx) {
                 <input type="text" class="member-area-input" style="margin-top:4px;font-weight:400;" data-mem-area="${esc(m.id)}" value="${esc(m.area || '')}" placeholder="e.g. Expertz App, Driverz…" />
               </label>
               <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--ink-secondary);padding-top:4px;border-top:1px solid var(--border);">
-                <span><strong>${openCount}</strong> Not Done</span>
+                <span><strong>${openCount}</strong> Open</span>
                 <span style="${p0Count > 0 ? 'color:var(--risk-fg);font-weight:700;' : ''}">${p0Count} P0 open</span>
               </div>
             </article>

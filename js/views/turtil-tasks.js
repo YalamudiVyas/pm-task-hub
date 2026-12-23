@@ -65,7 +65,7 @@ export function renderTurtilTasks(container, state, ctx) {
     return bTime - aTime || a.id.localeCompare(b.id);
   });
 
-  const showDoneSection = statusFilter !== 'Not Done' && !dueOnly;
+  const showDoneSection = (statusFilter === 'All' && !dueOnly) || statusFilter === 'Done';
   const showOpenSection = statusFilter !== 'Done';
   const completedExpanded = statusFilter === 'Done' ? true : ctx.showCompletedTasks !== false;
 
@@ -140,9 +140,10 @@ export function renderTurtilTasks(container, state, ctx) {
 
       <div class="filter-group">
         <select class="select-compact" id="t-status-filter" aria-label="Filter by status">
-          <option value="All" ${statusFilter === 'All' ? 'selected' : ''}>Status: All</option>
-          <option value="Not Done" ${statusFilter === 'Not Done' ? 'selected' : ''}>Not Done (${openTasks.length})</option>
-          <option value="Done" ${statusFilter === 'Done' ? 'selected' : ''}>Done (${doneTasks.length})</option>
+          <option value="All" ${statusFilter === 'All' ? 'selected' : ''}>Status: All (${state.tasks.length})</option>
+          <option value="Not Done" ${statusFilter === 'Not Done' ? 'selected' : ''}>Not Done (${state.tasks.filter((t) => t.status === 'Not Done').length})</option>
+          <option value="In Progress" ${statusFilter === 'In Progress' ? 'selected' : ''}>In Progress (${state.tasks.filter((t) => t.status === 'In Progress').length})</option>
+          <option value="Done" ${statusFilter === 'Done' ? 'selected' : ''}>Done (${state.tasks.filter((t) => t.status === 'Done').length})</option>
         </select>
 
         <select class="select-compact" id="t-prio-filter" aria-label="Filter by priority">
@@ -163,7 +164,15 @@ export function renderTurtilTasks(container, state, ctx) {
           <section class="surface" aria-labelledby="open-tasks-heading">
             <div class="surface-header" style="padding:13px 18px;">
               <div>
-                <h2 class="surface-title" id="open-tasks-heading">${dueOnly ? `Due &amp; Missed Follow-Ups (${openTasks.length})` : `Open Tasks — Not Done (${openTasks.length})`}</h2>
+                <h2 class="surface-title" id="open-tasks-heading">${
+                  dueOnly
+                    ? `Due &amp; Missed Follow-Ups (${openTasks.length})`
+                    : statusFilter === 'In Progress'
+                    ? `In Progress (${openTasks.length})`
+                    : statusFilter === 'Not Done'
+                    ? `Not Done (${openTasks.length})`
+                    : `Open Tasks (${openTasks.length} &mdash; ${openTasks.filter((t) => t.status === 'In Progress').length} In Progress)`
+                }</h2>
                 <p class="surface-sub">Missed tasks automatically carry forward here with their original date until marked Done or rescheduled</p>
               </div>
             </div>
@@ -304,8 +313,8 @@ export function renderTurtilTasks(container, state, ctx) {
     el.addEventListener('click', () => ctx.openDrawer(el.dataset.openTask));
   });
 
-  container.querySelectorAll('[data-toggle-task]').forEach((btn) => {
-    btn.addEventListener('click', () => ctx.toggleTaskStatus(btn.dataset.toggleTask));
+  container.querySelectorAll('[data-toggle-task]').forEach((el) => {
+    el.addEventListener('change', (e) => ctx.setTaskStatus(el.dataset.toggleTask, e.target.value));
   });
 
   container.querySelectorAll('[data-tomorrow-task]').forEach((btn) => {

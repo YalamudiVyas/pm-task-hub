@@ -31,11 +31,11 @@ import { renderCalendarModal } from './calendar.js';
 const VIEW_META = {
   dashboard: {
     title: 'Turtil Dashboard',
-    subtitle: 'P0 2h SLA, Done/Not Done tasks, approvals & school usage',
+    subtitle: 'P0 2h SLA, Not Done / In Progress / Done tasks, approvals & school usage',
   },
   tasks: {
     title: 'Tasks & P0 Log',
-    subtitle: 'Sheet 1 — binary Done/Not Done across all 5 work groups',
+    subtitle: 'Sheet 1 — Not Done, In Progress & Done across all 5 work groups',
   },
   requirements: {
     title: 'Requirements & Design Gate',
@@ -127,7 +127,7 @@ function showUndoToast(label) {
 
 function renderP0Banner(state) {
   const nowMs = Date.now();
-  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && t.status === 'Not Done');
+  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && t.status !== 'Done');
   if (openP0s.length === 0) {
     p0Banner.hidden = true;
     p0Banner.innerHTML = '';
@@ -192,12 +192,12 @@ function updateChrome(state) {
   const nowMs = Date.now();
   const today = todayISO();
 
-  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && t.status === 'Not Done').length;
+  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && t.status !== 'Done').length;
   const reqActions = state.requirements.filter(
-    (r) => r.status === 'Not Done' && getRequirementFlags(r).length > 0
+    (r) => r.status !== 'Done' && getRequirementFlags(r).length > 0
   ).length;
   const salesBlockers = state.salesItems.filter(
-    (s) => s.status === 'Not Done' && s.onboardingDate && s.featureSupported !== 'Yes'
+    (s) => s.status !== 'Done' && s.onboardingDate && s.featureSupported !== 'Yes'
   ).length;
   const staleSchools = state.schools.filter((s) => s.lastUpdated !== today).length;
   const nowDate = new Date(nowMs);
@@ -652,6 +652,10 @@ const ctx = {
     const updated = store.updateTask(id, { followUpDate: tomorrow });
     if (updated) showToast(`${id} follow-up moved to ${tomorrow}`);
   },
+  setTaskStatus(id, status) {
+    const t = store.setTaskStatus(id, status);
+    if (t) showToast(`${t.id} set to ${t.status}`);
+  },
   toggleTaskStatus(id) {
     const t = store.toggleTaskStatus(id);
     if (t) showToast(`${t.id} marked ${t.status}`);
@@ -678,6 +682,11 @@ const ctx = {
   },
   toggleCheckpoint(cpId) { store.toggleCheckpoint(cpId); },
 
+  setReqStatus(id, status) {
+    const valid = status === 'Done' || status === 'In Progress' ? status : 'Not Done';
+    store.updateRequirement(id, { status: valid });
+    showToast(`${id} set to ${valid}`);
+  },
   toggleReqStatus(id) {
     const r = store.getState().requirements.find((x) => x.id === id);
     if (!r) return;
@@ -703,6 +712,11 @@ const ctx = {
     store.updateSalesItem(id, { featureSupported: val });
     showToast(val === 'Yes' ? 'Blocker cleared' : `Flagged ${id} as unsupported`);
   },
+  setSalesStatus(id, status) {
+    const valid = status === 'Done' || status === 'In Progress' ? status : 'Not Done';
+    store.updateSalesItem(id, { status: valid });
+    showToast(`${id} set to ${valid}`);
+  },
   toggleSalesStatus(id) {
     const s = store.getState().salesItems.find((x) => x.id === id);
     if (!s) return;
@@ -721,6 +735,13 @@ const ctx = {
   markSchoolCheckedToday(id) {
     store.markSchoolCheckedToday(id);
     showToast(`Marked ${id} checked today`);
+  },
+  setSchoolStatus(id, status) {
+    const s = store.getState().schools.find((x) => x.id === id);
+    if (!s) return;
+    const valid = status === 'Done' || status === 'In Progress' ? status : 'Not Done';
+    store.updateSchool(id, { status: valid });
+    showToast(`${s.schoolName} set to ${valid}`);
   },
   toggleSchoolStatus(id) {
     const s = store.getState().schools.find((x) => x.id === id);

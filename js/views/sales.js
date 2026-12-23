@@ -20,7 +20,7 @@ export function renderSalesView(container, state, ctx) {
   });
 
   const blockerCount = state.salesItems.filter(
-    (s) => s.status === 'Not Done' && s.onboardingDate && s.featureSupported !== 'Yes'
+    (s) => s.status !== 'Done' && s.onboardingDate && s.featureSupported !== 'Yes'
   ).length;
 
   container.innerHTML = `
@@ -83,7 +83,7 @@ export function renderSalesView(container, state, ctx) {
                           <td style="text-align:right;white-space:nowrap;">
                             <div style="display:inline-flex;gap:5px;">
                               ${
-                                s.featureSupported !== 'Yes' && s.status === 'Not Done'
+                                s.featureSupported !== 'Yes' && s.status !== 'Done'
                                   ? `<button type="button" class="btn btn-danger btn-sm" data-promote-p0="${esc(s.id)}" title="Create P0 with 2-hour SLA timer">Make P0</button>`
                                   : ''
                               }
@@ -120,8 +120,8 @@ export function renderSalesView(container, state, ctx) {
     sel.addEventListener('change', (e) => ctx.updateSalesSupport(sel.dataset.salesSupport, e.target.value));
   });
 
-  container.querySelectorAll('[data-toggle-sales]').forEach((btn) => {
-    btn.addEventListener('click', () => ctx.toggleSalesStatus(btn.dataset.toggleSales));
+  container.querySelectorAll('[data-toggle-sales]').forEach((el) => {
+    el.addEventListener('change', (e) => ctx.setSalesStatus(el.dataset.toggleSales, e.target.value));
   });
 
   container.querySelectorAll('[data-promote-p0]').forEach((btn) => {

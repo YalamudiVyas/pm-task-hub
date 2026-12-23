@@ -112,8 +112,8 @@ export function renderRequirementsView(container, state, ctx) {
     ctx.toast('Exported Requirements Gate CSV');
   });
 
-  container.querySelectorAll('[data-toggle-req-status]').forEach((btn) => {
-    btn.addEventListener('click', () => ctx.toggleReqStatus(btn.dataset.toggleReqStatus));
+  container.querySelectorAll('[data-toggle-req-status]').forEach((el) => {
+    el.addEventListener('change', (e) => ctx.setReqStatus(el.dataset.toggleReqStatus, e.target.value));
   });
 
   container.querySelectorAll('[data-req-toggle]').forEach((btn) => {

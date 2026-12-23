@@ -183,7 +183,7 @@ export function renderTaskDrawer(drawerEl, state, taskId, ctx) {
   `;
 
   drawerEl.querySelector('#drawer-close')?.addEventListener('click', () => ctx.closeDrawer());
-  drawerEl.querySelector('[data-dr-toggle-status]')?.addEventListener('click', () => ctx.toggleTaskStatus(task.id));
+  drawerEl.querySelector('[data-dr-toggle-status]')?.addEventListener('change', (e) => ctx.setTaskStatus(task.id, e.target.value));
   drawerEl.querySelector('#dr-report-sathwik')?.addEventListener('click', () => ctx.copyP0Escalation(task.id));
 
   const bind = (sel, key, fn = (v) => v) => {

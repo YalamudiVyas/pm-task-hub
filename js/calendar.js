@@ -256,9 +256,9 @@ export function renderCalendarModal(modalContentEl, state, viewState, ctx) {
     });
   });
 
-  modalContentEl.querySelectorAll('[data-cal-toggle-task]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      ctx.toggleTaskStatus(btn.dataset.calToggleTask);
+  modalContentEl.querySelectorAll('[data-cal-toggle-task]').forEach((el) => {
+    el.addEventListener('change', (e) => {
+      ctx.setTaskStatus(el.dataset.calToggleTask, e.target.value);
     });
   });
 }

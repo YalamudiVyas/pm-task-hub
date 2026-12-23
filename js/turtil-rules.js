@@ -518,19 +518,21 @@ export function buildSathwikDailyReport(state, now = new Date()) {
   const dateStr = todayISO(now);
   const byMember = new Map(state.members.map((m) => [m.id, m]));
 
-  const openTasks = state.tasks.filter((t) => t.status === 'Not Done');
+  const openTasks = state.tasks.filter((t) => t.status !== 'Done');
+  const inProgressTasks = openTasks.filter((t) => t.status === 'In Progress');
+  const notDoneTasks = openTasks.filter((t) => t.status !== 'In Progress');
   const doneTasks = state.tasks.filter((t) => t.status === 'Done');
   const openP0s = openTasks.filter((t) => t.priority === 'P0');
   const breachedP0s = openP0s.filter((t) => getP0TimerState(t, nowMs)?.shouldEscalate);
   const activeSalesBlockers = state.salesItems.filter(
-    (s) => s.status === 'Not Done' && (s.featureSupported === 'No' || s.featureSupported === 'Partial') && s.onboardingDate
+    (s) => s.status !== 'Done' && (s.featureSupported === 'No' || s.featureSupported === 'Partial') && s.onboardingDate
   );
-  const pendingReqs = state.requirements.filter((r) => r.status === 'Not Done');
+  const pendingReqs = state.requirements.filter((r) => r.status !== 'Done');
 
   const lines = [
     `*Turtil Daily Ops & Usage Report — ${dateStr}*`,
     `Reported by: Vyas Y (Release, QA & Sales Coordinator)`,
-    `Overall Tasks: ${doneTasks.length} Done | ${openTasks.length} Not Done`,
+    `Overall Tasks: ${doneTasks.length} Done | ${inProgressTasks.length} In Progress | ${notDoneTasks.length} Not Done`,
     `Open P0s: ${openP0s.length} (${breachedP0s.length} escalated >2h) | Sales Blockers: ${activeSalesBlockers.length} | Open Reqs: ${pendingReqs.length}`,
     '',
     `*1. P0s & SLA Status (2h rule)*`,
@@ -543,7 +545,7 @@ export function buildSathwikDailyReport(state, now = new Date()) {
       const timer = getP0TimerState(t, nowMs);
       const owner = byMember.get(t.ownerId)?.name || 'Unassigned';
       lines.push(
-        `- [${timer.shouldEscalate ? 'ESCALATE' : 'ACTIVE'}] ${t.id}: ${t.title} (${t.product}, ${t.client || 'All'}) — ${formatDuration(timer.elapsedMs, true)} elapsed | Owner: ${owner}`
+        `- [${timer.shouldEscalate ? 'ESCALATE' : t.status === 'In Progress' ? 'IN PROGRESS' : 'ACTIVE'}] ${t.id}: ${t.title} (${t.product}, ${t.client || 'All'}) — ${formatDuration(timer.elapsedMs, true)} elapsed | Owner: ${owner}`
       );
     }
   }
@@ -607,7 +609,7 @@ export function buildSathwikDailyReport(state, now = new Date()) {
     for (const { task, fu } of missedOrDueTasks) {
       const owner = byMember.get(task.ownerId)?.name || 'Unassigned';
       lines.push(
-        `- [${fu.code === 'MISSED' ? `MISSED ${fu.daysLate}d` : 'DUE TODAY'}] ${task.id}: ${task.title} (${owner}) — orig ${fu.targetDate}`
+        `- [${fu.code === 'MISSED' ? `MISSED ${fu.daysLate}d` : 'DUE TODAY'}] ${task.id}: ${task.title} (${owner}, ${task.status}) — orig ${fu.targetDate}`
       );
     }
   }
@@ -637,17 +639,18 @@ export function buildTeamsTagMessage(req) {
  * Generates a concise 9:30 AM morning kick-off reminder briefing.
  */
 export function buildMorningBriefing(state, now = new Date()) {
-  const openTasks = state.tasks.filter((t) => t.status === 'Not Done');
+  const openTasks = state.tasks.filter((t) => t.status !== 'Done');
+  const inProgressCount = openTasks.filter((t) => t.status === 'In Progress').length;
   const openP0s = openTasks.filter((t) => t.priority === 'P0');
-  const needVenu = state.requirements.filter((r) => r.status === 'Not Done' && r.onePageDocReady && !r.venuApproved);
-  const needTag = state.requirements.filter((r) => r.status === 'Not Done' && r.venuApproved && !r.taggedKumarAnanya);
-  const salesBlockers = state.salesItems.filter((s) => s.status === 'Not Done' && s.featureSupported !== 'Yes');
+  const needVenu = state.requirements.filter((r) => r.status !== 'Done' && r.onePageDocReady && !r.venuApproved);
+  const needTag = state.requirements.filter((r) => r.status !== 'Done' && r.venuApproved && !r.taggedKumarAnanya);
+  const salesBlockers = state.salesItems.filter((s) => s.status !== 'Done' && s.featureSupported !== 'Yes');
 
   return [
     `*Good morning Vyas — 9:30 AM Turtil Check-in (${todayISO(now)})*`,
     `Office hours: ${OFFICE_HOURS.label}`,
     `- Open P0s to watch (2h SLA): ${openP0s.length}`,
-    `- Total Not Done tasks: ${openTasks.length}`,
+    `- Open tasks: ${openTasks.length} (${inProgressCount} In Progress, ${openTasks.length - inProgressCount} Not Done)`,
     `- Sales onboarding risks: ${salesBlockers.length}`,
     `- Reqs awaiting Venu approval: ${needVenu.length} | Ready to tag Kumar & Ananya: ${needTag.length}`,
     `- Checkpoints today: 9:30 AM · 11:30 AM · 1:30 PM · 4:00 PM · 6:00 PM (wrap Report to Sathwik before 7:30 PM)`,

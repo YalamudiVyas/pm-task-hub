@@ -27,16 +27,17 @@ export function renderDashboard(container, state, ctx) {
   const today = todayISO(now);
   const byMember = new Map(state.members.map((m) => [m.id, m]));
 
-  const openTasks = state.tasks.filter((t) => t.status === 'Not Done');
+  const openTasks = state.tasks.filter((t) => t.status !== 'Done');
+  const inProgressCount = openTasks.filter((t) => t.status === 'In Progress').length;
   const doneTasks = state.tasks.filter((t) => t.status === 'Done');
   const openP0s = openTasks.filter((t) => t.priority === 'P0');
   const breachedP0s = openP0s.filter((t) => getP0TimerState(t, nowMs)?.shouldEscalate);
   const missedFollowUps = openTasks.filter((t) => getTaskFollowUpState(t, now)?.code === 'MISSED');
   const dueTodayFollowUps = openTasks.filter((t) => getTaskFollowUpState(t, now)?.code === 'DUE_TODAY');
   const salesBlockers = state.salesItems.filter(
-    (s) => s.status === 'Not Done' && (s.featureSupported === 'No' || s.featureSupported === 'Partial') && s.onboardingDate
+    (s) => s.status !== 'Done' && (s.featureSupported === 'No' || s.featureSupported === 'Partial') && s.onboardingDate
   );
-  const pendingReqs = state.requirements.filter((r) => r.status === 'Not Done');
+  const pendingReqs = state.requirements.filter((r) => r.status !== 'Done');
   const needTagCount = pendingReqs.filter((r) => r.venuApproved && !r.taggedKumarAnanya).length;
   const updatedTodayCount = state.schools.filter((s) => s.lastUpdated === today).length;
 
@@ -44,7 +45,7 @@ export function renderDashboard(container, state, ctx) {
   const nextCpId = getNextCheckpointId(now);
   const checkedMap = state.routine?.checked || {};
 
-  // Priority queue: P0s first, then carried-forward missed follow-ups, then due today
+  // Priority queue: P0s first, then carried-forward missed follow-ups, then In Progress, then due today
   const queue = [...openTasks]
     .sort((a, b) => {
       const pOrder = { P0: 0, P1: 1, P2: 2 };
@@ -87,7 +88,7 @@ export function renderDashboard(container, state, ctx) {
       <button type="button" class="metric-card" data-nav="usage">
         <div class="metric-label">Schools Reported Today</div>
         <div class="metric-value ${updatedTodayCount < state.schools.length ? 'is-warn' : 'is-ok'}">${updatedTodayCount}/${state.schools.length}</div>
-        <div class="metric-foot">${doneTasks.length} Done &middot; ${openTasks.length} Not Done tasks</div>
+        <div class="metric-foot">${inProgressCount} In Progress &middot; ${doneTasks.length} Done</div>
       </button>
     </section>
 
@@ -309,8 +310,8 @@ export function renderDashboard(container, state, ctx) {
     el.addEventListener('click', () => ctx.openDrawer(el.dataset.openTask));
   });
 
-  container.querySelectorAll('[data-toggle-task]').forEach((btn) => {
-    btn.addEventListener('click', () => ctx.toggleTaskStatus(btn.dataset.toggleTask));
+  container.querySelectorAll('[data-toggle-task]').forEach((el) => {
+    el.addEventListener('change', (e) => ctx.setTaskStatus(el.dataset.toggleTask, e.target.value));
   });
 
   container.querySelectorAll('[data-tomorrow-task]').forEach((btn) => {

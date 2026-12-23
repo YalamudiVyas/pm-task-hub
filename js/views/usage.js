@@ -221,8 +221,8 @@ export function renderUsageView(container, state, ctx) {
     btn.addEventListener('click', () => ctx.markSchoolCheckedToday(btn.dataset.scCheck));
   });
 
-  container.querySelectorAll('[data-toggle-sc-status]').forEach((btn) => {
-    btn.addEventListener('click', () => ctx.toggleSchoolStatus(btn.dataset.toggleScStatus));
+  container.querySelectorAll('[data-toggle-sc-status]').forEach((el) => {
+    el.addEventListener('change', (e) => ctx.setSchoolStatus(el.dataset.toggleScStatus, e.target.value));
   });
 
   container.querySelectorAll('[data-school-app]').forEach((btn) => {
