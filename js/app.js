@@ -23,6 +23,7 @@ import { renderTurtilTasks } from './views/turtil-tasks.js';
 import { renderRequirementsView } from './views/requirements.js';
 import { renderSalesView } from './views/sales.js';
 import { renderUsageView } from './views/usage.js';
+import { renderAttendanceView } from './views/attendance.js';
 import { renderDepsAndTeam } from './views/deps-team.js';
 import { renderTaskDrawer } from './drawer.js';
 import { renderCalendarModal } from './calendar.js';
@@ -48,6 +49,10 @@ const VIEW_META = {
     title: 'School Usage (Daily Report)',
     subtitle: 'Sheet 4 — per-client, all-schools status across 7 apps & 6 USPs',
   },
+  attendance: {
+    title: 'Attendance Log',
+    subtitle: 'Daily check-in & check-out against 10:00 AM – 7:30 PM IST office hours',
+  },
   map: {
     title: 'Dependencies & Team',
     subtitle: 'Sheet 5 — blocker graph & editable Turtil team ownership',
@@ -62,6 +67,7 @@ const appState = {
   taskPriority: 'All',
   taskDueOnly: false,
   showCompletedTasks: true,
+  attendanceMonth: getISTMinutesNow().dateKey.slice(0, 7),
   depsTeamTab: 'map',
   mapFocusId: null,
   drawerTaskId: null,
@@ -505,6 +511,36 @@ function openAddMemberModal() {
   );
 }
 
+function openAttendanceModal() {
+  const ist = getISTMinutesNow();
+  showModal(
+    'Log Attendance Day',
+    `<div class="drawer-fields">
+      <div class="field"><label for="at-date">Date</label><input id="at-date" type="date" required value="${ist.dateKey}" /></div>
+      <div class="field"><label for="at-mode">Mode</label><select id="at-mode"><option value="Office">Office</option><option value="WFH">WFH</option><option value="Leave">Leave / Off</option></select></div>
+      <div class="field"><label for="at-in">Check-In Time</label><input id="at-in" type="time" value="10:00" /></div>
+      <div class="field"><label for="at-out">Check-Out Time</label><input id="at-out" type="time" value="19:30" /></div>
+      <div class="field field-full"><label for="at-notes">Notes</label><input id="at-notes" placeholder="e.g. Client visit, half day…" /></div>
+    </div>`,
+    (form) => {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const date = form.querySelector('#at-date').value;
+        if (!date) return;
+        store.upsertAttendance(date, {
+          mode: form.querySelector('#at-mode').value,
+          checkIn: form.querySelector('#at-in').value,
+          checkOut: form.querySelector('#at-out').value,
+          notes: form.querySelector('#at-notes').value.trim(),
+        });
+        closeModal();
+        showToast(`Saved attendance for ${date}`);
+      });
+    },
+    'Save Attendance'
+  );
+}
+
 function downloadISTRemindersICS() {
   const today = todayISO().replace(/-/g, '');
   const events = DAILY_CHECKPOINTS.map((cp) => {
@@ -557,6 +593,8 @@ const ctx = {
   set taskDueOnly(v) { appState.taskDueOnly = Boolean(v); },
   get showCompletedTasks() { return appState.showCompletedTasks; },
   set showCompletedTasks(v) { appState.showCompletedTasks = v; },
+  get attendanceMonth() { return appState.attendanceMonth; },
+  set attendanceMonth(v) { appState.attendanceMonth = v; },
   get depsTeamTab() { return appState.depsTeamTab; },
   set depsTeamTab(v) { appState.depsTeamTab = v; },
   get mapFocusId() { return appState.mapFocusId; },
@@ -728,6 +766,24 @@ const ctx = {
       showToast('Clipboard unavailable');
     }
   },
+  openAttendanceModal,
+  checkInToday() {
+    const ist = getISTMinutesNow();
+    store.upsertAttendance(ist.dateKey, { checkIn: ist.hhmm });
+    showToast(`Checked in at ${ist.label} IST`);
+  },
+  checkOutToday() {
+    const ist = getISTMinutesNow();
+    store.upsertAttendance(ist.dateKey, { checkOut: ist.hhmm });
+    showToast(`Checked out at ${ist.label} IST`);
+  },
+  updateAttendance(dateStr, patch) {
+    store.upsertAttendance(dateStr, patch);
+  },
+  deleteAttendance(dateStr) {
+    store.deleteAttendance(dateStr);
+    showUndoToast(`Removed attendance ${dateStr}`);
+  },
   async copyMorningBrief() {
     const ok = await copyText(buildMorningBriefing(store.getState(), new Date()));
     showToast(ok ? 'Copied 9:30 AM morning check-in briefing' : 'Clipboard unavailable');
@@ -743,6 +799,7 @@ function render() {
   else if (appState.view === 'requirements') renderRequirementsView(viewRoot, state, ctx);
   else if (appState.view === 'sales') renderSalesView(viewRoot, state, ctx);
   else if (appState.view === 'usage') renderUsageView(viewRoot, state, ctx);
+  else if (appState.view === 'attendance') renderAttendanceView(viewRoot, state, ctx);
   else if (appState.view === 'map') renderDepsAndTeam(viewRoot, state, ctx);
 
   if (appState.drawerTaskId) {

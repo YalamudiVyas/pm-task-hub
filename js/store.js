@@ -504,6 +504,33 @@ class WorkspaceStore {
     this.emit();
   }
 
+  /* ---- Attendance (Check-In / Check-Out) ---- */
+  upsertAttendance(dateStr, patch) {
+    if (!Array.isArray(this.state.attendance)) this.state.attendance = [];
+    let entry = this.state.attendance.find((a) => a.date === dateStr);
+    if (!entry) {
+      entry = {
+        id: `ATT-${dateStr}`,
+        date: dateStr,
+        checkIn: '',
+        checkOut: '',
+        mode: 'Office',
+        notes: '',
+      };
+      this.state.attendance.unshift(entry);
+    }
+    Object.assign(entry, patch);
+    this.state.attendance.sort((a, b) => b.date.localeCompare(a.date));
+    this.emit();
+    return entry;
+  }
+
+  deleteAttendance(dateStr) {
+    this.captureUndo(`Removed attendance ${dateStr}`);
+    this.state.attendance = (this.state.attendance || []).filter((a) => a.date !== dateStr);
+    this.emit();
+  }
+
   exportJSON() {
     return JSON.stringify(this.state, null, 2);
   }

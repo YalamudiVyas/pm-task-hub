@@ -14,12 +14,38 @@ import {
   getSchoolUsageFlags,
   getCalendarDayItems,
   addDaysISO,
+  getAttendanceStats,
+  formatTime12h,
   buildP0EscalationText,
   buildSathwikDailyReport,
   buildTeamsTagMessage,
   buildSchoolFollowupMessage,
   toCSV,
 } from '../js/turtil-rules.js';
+
+test('getAttendanceStats calculates hours, late check-in, early out, overtime, and leave', () => {
+  const onTime = getAttendanceStats({ date: '2026-12-23', checkIn: '09:55', checkOut: '19:35', mode: 'Office' });
+  assert.equal(onTime.status, 'Complete');
+  assert.equal(onTime.workedMinutes, 580);
+  assert.equal(onTime.workedLabel, '9h 40m');
+  assert.equal(onTime.lateByMinutes, 0);
+  assert.ok(onTime.flags.some((f) => f.code === 'ON_TIME'));
+
+  const lateEarly = getAttendanceStats({ date: '2026-12-23', checkIn: '10:25', checkOut: '18:30', mode: 'WFH' });
+  assert.equal(lateEarly.lateByMinutes, 25);
+  assert.equal(lateEarly.earlyByMinutes, 60);
+  assert.ok(lateEarly.flags.some((f) => f.code === 'LATE'));
+  assert.ok(lateEarly.flags.some((f) => f.code === 'EARLY_OUT'));
+
+  const checkedIn = getAttendanceStats({ date: '2026-12-23', checkIn: '10:00', checkOut: '', mode: 'Office' });
+  assert.equal(checkedIn.status, 'Checked In');
+  assert.equal(checkedIn.workedLabel, 'In progress');
+
+  const leave = getAttendanceStats({ date: '2026-12-23', mode: 'Leave' });
+  assert.equal(leave.status, 'Leave');
+  assert.equal(formatTime12h('19:30'), '7:30 PM');
+  assert.equal(formatTime12h('09:05'), '9:05 AM');
+});
 
 test('getTaskFollowUpState carries missed tasks forward and preserves original date', () => {
   const ref = new Date('2026-12-22T12:00:00');

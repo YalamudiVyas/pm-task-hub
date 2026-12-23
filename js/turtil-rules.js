@@ -91,10 +91,113 @@ export function daysUntilDate(dateStr, now = new Date()) {
 export function getISTMinutesNow(now = new Date()) {
   const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
   const ist = new Date(utcMs + 5.5 * 3600000);
+  const hh = String(ist.getHours()).padStart(2, '0');
+  const mm = String(ist.getMinutes()).padStart(2, '0');
   return {
     totalMinutes: ist.getHours() * 60 + ist.getMinutes(),
+    hhmm: `${hh}:${mm}`,
     label: ist.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }),
     dateKey: `${ist.getFullYear()}-${String(ist.getMonth() + 1).padStart(2, '0')}-${String(ist.getDate()).padStart(2, '0')}`,
+  };
+}
+
+export function parseTimeToMinutes(hhmm) {
+  if (!hhmm || typeof hhmm !== 'string') return null;
+  const m = hhmm.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+export function formatMinutesHM(totalMinutes) {
+  if (totalMinutes === null || totalMinutes === undefined || totalMinutes < 0) return '—';
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  if (h === 0) return `${m}m`;
+  return `${h}h ${String(m).padStart(2, '0')}m`;
+}
+
+export function formatTime12h(hhmm) {
+  const mins = parseTimeToMinutes(hhmm);
+  if (mins === null) return '—';
+  const h24 = Math.floor(mins / 60);
+  const m = mins % 60;
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${period}`;
+}
+
+/**
+ * Computes daily attendance metrics against office hours (default 10:00 AM – 7:30 PM IST).
+ */
+export function getAttendanceStats(entry, officeStart = OFFICE_HOURS.start, officeEnd = OFFICE_HOURS.end) {
+  if (!entry || entry.mode === 'Leave') {
+    const isLeave = entry?.mode === 'Leave';
+    return {
+      status: isLeave ? 'Leave' : 'Not Checked In',
+      workedMinutes: null,
+      workedLabel: '—',
+      lateByMinutes: 0,
+      earlyByMinutes: 0,
+      overtimeMinutes: 0,
+      flags: isLeave ? [{ kind: 'teal', code: 'LEAVE', label: 'Leave / Off' }] : [],
+    };
+  }
+
+  const inMins = parseTimeToMinutes(entry.checkIn);
+  const outMins = parseTimeToMinutes(entry.checkOut);
+  const startMins = parseTimeToMinutes(officeStart) ?? 600;
+  const endMins = parseTimeToMinutes(officeEnd) ?? 1170;
+
+  if (inMins === null) {
+    return {
+      status: 'Not Checked In',
+      workedMinutes: null,
+      workedLabel: '—',
+      lateByMinutes: 0,
+      earlyByMinutes: 0,
+      overtimeMinutes: 0,
+      flags: [],
+    };
+  }
+
+  const lateByMinutes = Math.max(0, inMins - startMins);
+  const flags = [];
+  if (lateByMinutes > 0) {
+    flags.push({ kind: 'warn', code: 'LATE', label: `Late ${formatMinutesHM(lateByMinutes)}` });
+  } else {
+    flags.push({ kind: 'clear', code: 'ON_TIME', label: 'On Time' });
+  }
+
+  let workedMinutes = null;
+  let earlyByMinutes = 0;
+  let overtimeMinutes = 0;
+  let status = 'Checked In';
+
+  if (outMins !== null && outMins >= inMins) {
+    workedMinutes = outMins - inMins;
+    earlyByMinutes = Math.max(0, endMins - outMins);
+    overtimeMinutes = Math.max(0, outMins - endMins);
+    status = 'Complete';
+    if (earlyByMinutes > 0) {
+      flags.push({ kind: 'warn', code: 'EARLY_OUT', label: `Early out ${formatMinutesHM(earlyByMinutes)}` });
+    } else if (overtimeMinutes >= 15) {
+      flags.push({ kind: 'teal', code: 'OVERTIME', label: `+${formatMinutesHM(overtimeMinutes)} extra` });
+    }
+  } else if (outMins !== null && outMins < inMins) {
+    flags.push({ kind: 'risk', code: 'INVALID_RANGE', label: 'Check-out before Check-in' });
+  }
+
+  return {
+    status,
+    workedMinutes,
+    workedLabel: workedMinutes !== null ? formatMinutesHM(workedMinutes) : 'In progress',
+    lateByMinutes,
+    earlyByMinutes,
+    overtimeMinutes,
+    flags,
   };
 }
 
