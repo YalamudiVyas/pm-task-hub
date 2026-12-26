@@ -95,7 +95,7 @@ export function renderCalendarModal(modalContentEl, state, viewState, ctx) {
           totalItems > 0
             ? `<div class="cal-cell-meta">
                  <div class="cal-dots">${dots.join('')}</div>
-                 <span class="cal-count">${carriedCount > 0 ? `+${carriedCount}` : totalItems}</span>
+                 <span class="cal-count">${carriedCount > 0 ? `${items.tasks.length + otherCount} (+${carriedCount})` : totalItems}</span>
                </div>`
             : ''
         }

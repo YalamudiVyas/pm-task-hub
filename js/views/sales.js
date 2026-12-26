@@ -1,4 +1,4 @@
-import { getSalesBlockerFlags, toCSV } from '../turtil-rules.js';
+import { getSalesBlockerFlags, isSalesBlocker, toCSV } from '../turtil-rules.js';
 import {
   esc,
   renderAvatar,
@@ -19,9 +19,7 @@ export function renderSalesView(container, state, ctx) {
     return `${s.id} ${s.client} ${s.feature} ${s.product} ${s.usp} ${owner}`.toLowerCase().includes(query);
   });
 
-  const blockerCount = state.salesItems.filter(
-    (s) => s.status !== 'Done' && s.onboardingDate && s.featureSupported !== 'Yes'
-  ).length;
+  const blockerCount = state.salesItems.filter((s) => isSalesBlocker(s)).length;
 
   container.innerHTML = `
     <div class="toolbar">

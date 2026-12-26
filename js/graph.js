@@ -4,7 +4,9 @@
  * Works identically in the browser (ES modules) and Node test runner.
  */
 
-export const ACTIVE_STATUSES = new Set(['todo', 'in_progress', 'review']);
+import { isDone } from './turtil-rules.js';
+
+export const ACTIVE_STATUSES = new Set(['Not Done', 'In Progress']);
 
 /**
  * Returns true if adding dependency (taskId depends on blockerId)
@@ -121,7 +123,7 @@ export function analyzeGraph(tasks, refDate = new Date()) {
 
   for (const task of tasks) {
     const upstreamIds = (task.blockedBy || []).filter((id) => byId.has(id));
-    const isTaskDone = (t) => t?.status === 'Done' || t?.status === 'done';
+    const isTaskDone = isDone;
     const openUpstreamIds = upstreamIds.filter((id) => !isTaskDone(byId.get(id)));
     const directDownstreamIds = dependentsMap.get(task.id) || [];
     const openDirectDownstreamIds = directDownstreamIds.filter((id) => !isTaskDone(byId.get(id)));
@@ -182,7 +184,7 @@ export function analyzeGraph(tasks, refDate = new Date()) {
  */
 export function getTopBottlenecks(tasks, meta, limit = 6) {
   return tasks
-    .filter((t) => t.status !== 'done' && t.status !== 'Done')
+    .filter((t) => !isDone(t))
     .map((task) => {
       const m = meta.get(task.id);
       const score =
@@ -288,7 +290,7 @@ export function computeGraphLayout(tasks, options = {}) {
         toId: task.id,
         from,
         to,
-        resolved: fromTask?.status === 'done',
+        resolved: isDone(fromTask),
         external: Boolean(fromTask?.externalBlocker?.active),
       });
     }
@@ -309,9 +311,9 @@ export function computeGraphLayout(tasks, options = {}) {
 export function calculateTeamWorkload(members, tasks, meta = null) {
   const graphMeta = meta || analyzeGraph(tasks);
   return members.map((member) => {
-    const assigned = tasks.filter((t) => t.assigneeId === member.id);
+    const assigned = tasks.filter((t) => (t.ownerId ?? t.assigneeId) === member.id);
     const activeTasks = assigned.filter((t) => ACTIVE_STATUSES.has(t.status));
-    const completedTasks = assigned.filter((t) => t.status === 'done');
+    const completedTasks = assigned.filter((t) => isDone(t));
     const blockedTasks = activeTasks.filter((t) => {
       const m = graphMeta.get(t.id);
       return m && (m.gateState === 'blocked' || m.gateState === 'waiting' || m.gateState === 'at_risk');
@@ -351,7 +353,7 @@ export function calculateTeamWorkload(members, tasks, meta = null) {
  * Generates a Slack / standup-ready Markdown coordination digest.
  */
 export function buildCoordinationDigest(state, refDate = new Date()) {
-  const { project, members, tasks, handoffs } = state;
+  const { project, members, tasks, handoffs = [] } = state;
   const byMember = new Map(members.map((m) => [m.id, m]));
   const byTask = new Map(tasks.map((t) => [t.id, t]));
   const meta = analyzeGraph(tasks, refDate);
@@ -366,7 +368,7 @@ export function buildCoordinationDigest(state, refDate = new Date()) {
     '',
   ];
 
-  const doneCount = tasks.filter((t) => t.status === 'done').length;
+  const doneCount = tasks.filter((t) => isDone(t)).length;
   const blockedCount = tasks.filter((t) => {
     const s = meta.get(t.id)?.gateState;
     return s === 'blocked' || s === 'at_risk';
@@ -381,7 +383,7 @@ export function buildCoordinationDigest(state, refDate = new Date()) {
     lines.push('- No active bottlenecks.');
   } else {
     for (const item of bottlenecks) {
-      const owner = byMember.get(item.task.assigneeId)?.name || 'Unassigned';
+      const owner = byMember.get(item.task.ownerId ?? item.task.assigneeId)?.name || 'Unassigned';
       const ext = item.meta.hasExternalBlocker
         ? ` [External: ${item.task.externalBlocker.reason} — waiting on ${item.task.externalBlocker.waitingOn}]`
         : '';
@@ -425,7 +427,7 @@ export function buildCoordinationDigest(state, refDate = new Date()) {
 export function buildNudgeMessage(task, meta, members, allTasks) {
   const byMember = new Map(members.map((m) => [m.id, m]));
   const byTask = new Map(allTasks.map((t) => [t.id, t]));
-  const owner = byMember.get(task.assigneeId)?.name || 'Team';
+  const owner = byMember.get(task.ownerId ?? task.assigneeId)?.name || 'Team';
   const target = meta?.hasExternalBlocker ? task.externalBlocker.waitingOn : owner;
 
   const downstreamTitles = (meta?.openTransitiveDownstreamIds || [])

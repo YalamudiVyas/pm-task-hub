@@ -8,7 +8,9 @@ import {
 } from '../ui.js';
 
 export function renderRequirementsView(container, state, ctx) {
+  const now = new Date();
   const query = ctx.search.trim().toLowerCase();
+  const byMember = new Map((state.members || []).map((m) => [m.id, m]));
   const list = state.requirements.filter((r) => {
     if (!query) return true;
     return `${r.id} ${r.title} ${r.product} ${r.usp} ${r.client} ${r.priorityStatus}`.toLowerCase().includes(query);
@@ -31,7 +33,7 @@ export function renderRequirementsView(container, state, ctx) {
           ? `<div class="surface"><div class="empty-state"><strong>No requirements logged</strong>Add a one-page requirement to track Venu's approval and Kumar/Ananya follow-up.</div></div>`
           : list
               .map((r) => {
-                const flags = getRequirementFlags(r);
+                const flags = getRequirementFlags(r, { members: state.members, now });
                 const docHref = safeUrl(r.docUrl);
                 return `
                   <article class="handoff-card">
@@ -53,7 +55,7 @@ export function renderRequirementsView(container, state, ctx) {
 
                     ${r.summary ? `<p style="margin:8px 0 0;font-size:13px;color:var(--ink-secondary);">${esc(r.summary)}</p>` : ''}
 
-                    <div style="margin-top:10px;">${renderFlags(flags)}</div>
+                    <div style="margin-top:10px;" data-req-flags="${esc(r.id)}">${renderFlags(flags)}</div>
 
                     <div class="req-steps" role="group" aria-label="Approval gate steps">
                       <button type="button" class="req-step-btn ${r.onePageDocReady ? 'is-done' : 'is-warn'}" data-req-toggle="onePageDocReady" data-req-id="${esc(r.id)}">
@@ -70,16 +72,31 @@ export function renderRequirementsView(container, state, ctx) {
                       </button>
                     </div>
 
-                    <div class="handoff-card-foot">
+                    <div class="handoff-card-foot" style="flex-direction:column;align-items:stretch;gap:10px;">
                       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
                         <label style="font-size:12px;color:var(--ink-secondary);display:inline-flex;align-items:center;gap:6px;">
                           Priority Status:
                           <input type="text" class="cap-input" style="width:140px;text-align:left;padding:0 8px;" value="${esc(r.priorityStatus || 'Pending')}" data-req-priority="${esc(r.id)}" aria-label="Priority status for ${esc(r.id)}" />
                         </label>
+                        <label style="font-size:12px;color:var(--ink-secondary);display:inline-flex;align-items:center;gap:6px;">
+                          Waiting on:
+                          <select class="status-select" data-req-field="waitingOnId" data-req-id="${esc(r.id)}" aria-label="Waiting on for ${esc(r.id)}">
+                            <option value="">(None)</option>
+                            ${(state.members || []).map((m) => `<option value="${esc(m.id)}" ${r.waitingOnId === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+                          </select>
+                        </label>
+                        <label style="font-size:12px;color:var(--ink-secondary);display:inline-flex;align-items:center;gap:6px;">
+                          Asked:
+                          <input type="date" class="att-cell-time" style="font-size:12px;" value="${esc(r.askedAt || '')}" data-req-field="askedAt" data-req-id="${esc(r.id)}" aria-label="Date asked for ${esc(r.id)}" />
+                        </label>
+                        <label style="font-size:12px;color:var(--ink-secondary);display:inline-flex;align-items:center;gap:5px;">
+                          Chase (d):
+                          <input type="number" min="1" max="30" class="cap-input" style="width:48px;" value="${esc(r.chaseAfterDays || 2)}" data-req-field="chaseAfterDays" data-req-id="${esc(r.id)}" aria-label="Chase after days for ${esc(r.id)}" />
+                        </label>
                         ${docHref ? `<a href="${esc(docHref)}" target="_blank" rel="noopener noreferrer" style="font-size:12px;">Open 1-page doc &#8599;</a>` : ''}
                       </div>
 
-                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;">
                         <button type="button" class="btn btn-primary btn-sm" data-copy-req-tag="${esc(r.id)}">Copy @Kumar @Ananya Msg</button>
                         <button type="button" class="btn btn-ghost btn-sm" data-del-req="${esc(r.id)}" style="color:var(--risk-fg);">Delete</button>
                       </div>
@@ -96,7 +113,7 @@ export function renderRequirementsView(container, state, ctx) {
 
   container.querySelector('#btn-export-req-csv')?.addEventListener('click', () => {
     const csv = toCSV(
-      ['ID', 'Title', 'Product', 'USP', 'Client', '1-Page Req', 'Venu Approved', 'Tagged Kumar & Ananya', 'Priority Status', 'Design Started', 'Status', 'Doc URL'],
+      ['ID', 'Title', 'Product', 'USP', 'Client', '1-Page Req', 'Venu Approved', 'Tagged Kumar & Ananya', 'Priority Status', 'Design Started', 'Waiting On', 'Asked At', 'Status', 'Doc URL'],
       state.requirements.map((r) => [
         r.id, r.title, r.product, r.usp, r.client,
         r.onePageDocReady ? 'Yes' : 'No',
@@ -104,6 +121,8 @@ export function renderRequirementsView(container, state, ctx) {
         r.taggedKumarAnanya ? 'Yes' : 'No',
         r.priorityStatus,
         r.designStarted ? 'Yes' : 'No',
+        r.waitingOnId ? (byMember.get(r.waitingOnId)?.name || r.waitingOnId) : '',
+        r.askedAt || '',
         r.status,
         r.docUrl,
       ])
@@ -122,6 +141,15 @@ export function renderRequirementsView(container, state, ctx) {
 
   container.querySelectorAll('[data-req-priority]').forEach((input) => {
     input.addEventListener('change', (e) => ctx.updateReqPriority(input.dataset.reqPriority, e.target.value));
+  });
+
+  container.querySelectorAll('[data-req-field]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const id = el.dataset.reqId;
+      const field = el.dataset.reqField;
+      const val = field === 'chaseAfterDays' ? Number(el.value) || 2 : el.value;
+      ctx.updateReqField(id, { [field]: val }, { silent: false });
+    });
   });
 
   container.querySelectorAll('[data-copy-req-tag]').forEach((btn) => {

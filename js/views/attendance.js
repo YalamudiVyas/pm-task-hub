@@ -59,8 +59,8 @@ export function renderAttendanceView(container, state, ctx) {
           <p class="surface-sub">Office hours: <strong>${esc(OFFICE_HOURS.label)}</strong> &middot; Current time: <strong>${esc(ist.label)} IST</strong></p>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          ${statusBadge(todayStats.status)}
-          <span class="att-worked-chip">Worked: <strong>${esc(todayStats.workedLabel)}</strong></span>
+          <span id="att-today-badge">${statusBadge(todayStats.status)}</span>
+          <span class="att-worked-chip">Worked: <strong id="att-today-worked">${esc(todayStats.workedLabel)}</strong></span>
         </div>
       </div>
 
@@ -72,7 +72,7 @@ export function renderAttendanceView(container, state, ctx) {
               <input id="att-today-in" type="time" value="${esc(todayEntry.checkIn || '')}" />
               <button type="button" class="btn btn-primary btn-sm" id="btn-check-in-now">Check In Now</button>
             </div>
-            <span class="att-hint">${todayEntry.checkIn ? `Logged: ${esc(formatTime12h(todayEntry.checkIn))}` : 'Shift starts at 10:00 AM IST'}</span>
+            <span class="att-hint" id="att-today-in-hint">${todayEntry.checkIn ? `Logged: ${esc(formatTime12h(todayEntry.checkIn))}` : 'Shift starts at 10:00 AM IST'}</span>
           </div>
 
           <div class="att-time-box">
@@ -81,7 +81,7 @@ export function renderAttendanceView(container, state, ctx) {
               <input id="att-today-out" type="time" value="${esc(todayEntry.checkOut || '')}" />
               <button type="button" class="btn btn-secondary btn-sm" id="btn-check-out-now">Check Out Now</button>
             </div>
-            <span class="att-hint">${todayEntry.checkOut ? `Logged: ${esc(formatTime12h(todayEntry.checkOut))}` : 'Shift ends at 7:30 PM IST'}</span>
+            <span class="att-hint" id="att-today-out-hint">${todayEntry.checkOut ? `Logged: ${esc(formatTime12h(todayEntry.checkOut))}` : 'Shift ends at 7:30 PM IST'}</span>
           </div>
 
           <div class="att-time-box">
@@ -97,7 +97,7 @@ export function renderAttendanceView(container, state, ctx) {
           <div class="att-time-box">
             <label for="att-today-notes">Notes</label>
             <input id="att-today-notes" type="text" value="${esc(todayEntry.notes || '')}" placeholder="e.g. Client visit, late deploy…" />
-            <div style="margin-top:4px;">${renderFlags(todayStats.flags)}</div>
+            <div style="margin-top:4px;" id="att-today-flags">${renderFlags(todayStats.flags)}</div>
           </div>
         </div>
       </div>
@@ -163,9 +163,9 @@ export function renderAttendanceView(container, state, ctx) {
                     .map((e) => {
                       const st = getAttendanceStats(e);
                       return `
-                        <tr>
+                        <tr data-att-row="${esc(e.date)}">
                           <td class="due-tag" style="font-weight:600;white-space:nowrap;">${esc(e.date)}</td>
-                          <td>${statusBadge(st.status)}</td>
+                          <td data-att-status="${esc(e.date)}">${statusBadge(st.status)}</td>
                           <td>
                             <select class="status-select" data-att-field="mode" data-att-date="${esc(e.date)}" aria-label="Mode for ${esc(e.date)}">
                               <option value="Office" ${e.mode === 'Office' ? 'selected' : ''}>Office</option>
@@ -179,8 +179,8 @@ export function renderAttendanceView(container, state, ctx) {
                           <td>
                             <input type="time" class="att-cell-time" data-att-field="checkOut" data-att-date="${esc(e.date)}" value="${esc(e.checkOut || '')}" aria-label="Check-out for ${esc(e.date)}" />
                           </td>
-                          <td class="due-tag" style="font-weight:600;white-space:nowrap;">${esc(st.workedLabel)}</td>
-                          <td>${renderFlags(st.flags)}</td>
+                          <td class="due-tag" style="font-weight:600;white-space:nowrap;" data-att-worked="${esc(e.date)}">${esc(st.workedLabel)}</td>
+                          <td data-att-flags="${esc(e.date)}">${renderFlags(st.flags)}</td>
                           <td style="min-width:150px;">
                             <input type="text" class="member-area-input" data-att-field="notes" data-att-date="${esc(e.date)}" value="${esc(e.notes || '')}" placeholder="Note…" aria-label="Notes for ${esc(e.date)}" />
                           </td>
@@ -198,21 +198,47 @@ export function renderAttendanceView(container, state, ctx) {
     </section>
   `;
 
+  function patchRowDOM(dateStr, entry) {
+    const st = getAttendanceStats(entry);
+    if (dateStr === todayKey) {
+      const b = container.querySelector('#att-today-badge');
+      if (b) b.innerHTML = statusBadge(st.status);
+      const w = container.querySelector('#att-today-worked');
+      if (w) w.textContent = st.workedLabel;
+      const f = container.querySelector('#att-today-flags');
+      if (f) f.innerHTML = renderFlags(st.flags);
+      const ih = container.querySelector('#att-today-in-hint');
+      if (ih) ih.textContent = entry.checkIn ? `Logged: ${formatTime12h(entry.checkIn)}` : 'Shift starts at 10:00 AM IST';
+      const oh = container.querySelector('#att-today-out-hint');
+      if (oh) oh.textContent = entry.checkOut ? `Logged: ${formatTime12h(entry.checkOut)}` : 'Shift ends at 7:30 PM IST';
+    }
+    const rs = container.querySelector(`[data-att-status="${CSS.escape(dateStr)}"]`);
+    if (rs) rs.innerHTML = statusBadge(st.status);
+    const rw = container.querySelector(`[data-att-worked="${CSS.escape(dateStr)}"]`);
+    if (rw) rw.textContent = st.workedLabel;
+    const rf = container.querySelector(`[data-att-flags="${CSS.escape(dateStr)}"]`);
+    if (rf) rf.innerHTML = renderFlags(st.flags);
+  }
+
   container.querySelector('#btn-check-in-now')?.addEventListener('click', () => ctx.checkInToday());
   container.querySelector('#btn-check-out-now')?.addEventListener('click', () => ctx.checkOutToday());
 
-  container.querySelector('#att-today-in')?.addEventListener('change', (e) =>
-    ctx.updateAttendance(todayKey, { checkIn: e.target.value })
-  );
-  container.querySelector('#att-today-out')?.addEventListener('change', (e) =>
-    ctx.updateAttendance(todayKey, { checkOut: e.target.value })
-  );
-  container.querySelector('#att-today-mode')?.addEventListener('change', (e) =>
-    ctx.updateAttendance(todayKey, { mode: e.target.value })
-  );
-  container.querySelector('#att-today-notes')?.addEventListener('change', (e) =>
-    ctx.updateAttendance(todayKey, { notes: e.target.value.trim() })
-  );
+  container.querySelector('#att-today-in')?.addEventListener('change', (e) => {
+    const entry = ctx.updateAttendance(todayKey, { checkIn: e.target.value }, { silent: true });
+    if (entry) patchRowDOM(todayKey, entry);
+  });
+  container.querySelector('#att-today-out')?.addEventListener('change', (e) => {
+    const entry = ctx.updateAttendance(todayKey, { checkOut: e.target.value }, { silent: true });
+    if (entry) patchRowDOM(todayKey, entry);
+  });
+  container.querySelector('#att-today-mode')?.addEventListener('change', (e) => {
+    const entry = ctx.updateAttendance(todayKey, { mode: e.target.value }, { silent: true });
+    if (entry) patchRowDOM(todayKey, entry);
+  });
+  container.querySelector('#att-today-notes')?.addEventListener('change', (e) => {
+    const entry = ctx.updateAttendance(todayKey, { notes: e.target.value.trim() }, { silent: true });
+    if (entry) patchRowDOM(todayKey, entry);
+  });
 
   container.querySelector('#att-month-filter')?.addEventListener('change', (e) => {
     ctx.attendanceMonth = e.target.value;
@@ -244,11 +270,17 @@ export function renderAttendanceView(container, state, ctx) {
 
   container.querySelectorAll('[data-att-field]').forEach((el) => {
     el.addEventListener('change', () => {
-      ctx.updateAttendance(el.dataset.attDate, { [el.dataset.attField]: el.value.trim() });
+      const dateStr = el.dataset.attDate;
+      const entry = ctx.updateAttendance(dateStr, { [el.dataset.attField]: el.value.trim() }, { silent: true });
+      if (entry) patchRowDOM(dateStr, entry);
     });
   });
 
   container.querySelectorAll('[data-del-att]').forEach((btn) => {
-    btn.addEventListener('click', () => ctx.deleteAttendance(btn.dataset.delAtt));
+    btn.addEventListener('click', () => {
+      const d = btn.dataset.delAtt;
+      if (!window.confirm(`Delete attendance record for ${d}?`)) return;
+      ctx.deleteAttendance(d);
+    });
   });
 }

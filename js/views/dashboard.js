@@ -9,6 +9,11 @@ import {
   getRequirementFlags,
   getSalesBlockerFlags,
   getAttendanceStats,
+  getWeeklyCheckpointStreak,
+  buildWaitingOnGroups,
+  isSalesBlocker,
+  isDone,
+  isOpen,
   formatTime12h,
   todayISO,
 } from '../turtil-rules.js';
@@ -26,24 +31,31 @@ export function renderDashboard(container, state, ctx) {
   const nowMs = now.getTime();
   const today = todayISO(now);
   const byMember = new Map(state.members.map((m) => [m.id, m]));
+  const timerOpts = {
+    officeHoursOnly: Boolean(state.settings?.officeHoursSla),
+    members: state.members,
+  };
 
-  const openTasks = state.tasks.filter((t) => t.status !== 'Done');
-  const inProgressCount = openTasks.filter((t) => t.status === 'In Progress').length;
-  const doneTasks = state.tasks.filter((t) => t.status === 'Done');
+  const openTasks = state.tasks.filter((t) => isOpen(t));
   const openP0s = openTasks.filter((t) => t.priority === 'P0');
-  const breachedP0s = openP0s.filter((t) => getP0TimerState(t, nowMs)?.shouldEscalate);
+  const breachedP0s = openP0s.filter((t) => getP0TimerState(t, nowMs, timerOpts)?.shouldEscalate);
+  const unescalatedBreached = breachedP0s.filter((t) => !t.reportedToSathwik);
   const missedFollowUps = openTasks.filter((t) => getTaskFollowUpState(t, now)?.code === 'MISSED');
   const dueTodayFollowUps = openTasks.filter((t) => getTaskFollowUpState(t, now)?.code === 'DUE_TODAY');
-  const salesBlockers = state.salesItems.filter(
-    (s) => s.status !== 'Done' && (s.featureSupported === 'No' || s.featureSupported === 'Partial') && s.onboardingDate
-  );
-  const pendingReqs = state.requirements.filter((r) => r.status !== 'Done');
-  const needTagCount = pendingReqs.filter((r) => r.venuApproved && !r.taggedKumarAnanya).length;
+  const salesBlockers = state.salesItems.filter((s) => isSalesBlocker(s));
+  const pendingReqs = state.requirements.filter((r) => isOpen(r));
+
+  // P1-4: School card counts MUST come from state.schools (not tasks!).
   const updatedTodayCount = state.schools.filter((s) => s.lastUpdated === today).length;
+  const scInProgress = state.schools.filter((s) => s.status === 'In Progress').length;
+  const scDone = state.schools.filter((s) => isDone(s)).length;
 
   const ist = getISTMinutesNow(now);
   const nextCpId = getNextCheckpointId(now);
   const checkedMap = state.routine?.checked || {};
+  const streak = getWeeklyCheckpointStreak(state.routineLog || [], today);
+  const waitingGroups = buildWaitingOnGroups(state, now);
+  const archiveCount = Array.isArray(state.reportArchive) ? state.reportArchive.length : 0;
 
   // Priority queue: P0s first, then carried-forward missed follow-ups, then In Progress, then due today
   const queue = [...openTasks]
@@ -54,7 +66,7 @@ export function renderDashboard(container, state, ctx) {
       const fa = getTaskFollowUpState(a, now)?.daysLate || 0;
       const fb = getTaskFollowUpState(b, now)?.daysLate || 0;
       if (fb !== fa) return fb - fa;
-      return getTaskFlags(b, now).length - getTaskFlags(a, now).length;
+      return getTaskFlags(b, now, timerOpts).length - getTaskFlags(a, now, timerOpts).length;
     })
     .slice(0, 6);
 
@@ -65,12 +77,19 @@ export function renderDashboard(container, state, ctx) {
     return { usp, count, pct };
   });
 
+  const officeSlaOn = Boolean(state.settings?.officeHoursSla);
+  const notifOn = Boolean(state.settings?.browserNotifications);
+
   container.innerHTML = `
     <section class="metrics-row" aria-label="Turtil daily metrics">
       <button type="button" class="metric-card" data-nav="tasks" data-preset="p0">
-        <div class="metric-label">Open P0s (2h SLA)</div>
-        <div class="metric-value ${breachedP0s.length > 0 ? 'is-risk' : openP0s.length > 0 ? 'is-warn' : 'is-ok'}">${openP0s.length}</div>
-        <div class="metric-foot">${breachedP0s.length > 0 ? `${breachedP0s.length} breached &rarr; escalate to Sathwik` : 'All within 2-hour SLA'}</div>
+        <div class="metric-label">Open P0s (2h SLA${officeSlaOn ? ' · Office Hrs' : ''})</div>
+        <div class="metric-value ${unescalatedBreached.length > 0 ? 'is-risk' : openP0s.length > 0 ? 'is-warn' : 'is-ok'}">${openP0s.length}</div>
+        <div class="metric-foot">${
+          breachedP0s.length > 0
+            ? `${breachedP0s.length} >2h (${unescalatedBreached.length} not yet escalated)`
+            : 'All within 2-hour SLA'
+        }</div>
       </button>
 
       <button type="button" class="metric-card" data-nav="tasks" data-preset="due">
@@ -88,8 +107,26 @@ export function renderDashboard(container, state, ctx) {
       <button type="button" class="metric-card" data-nav="usage">
         <div class="metric-label">Schools Reported Today</div>
         <div class="metric-value ${updatedTodayCount < state.schools.length ? 'is-warn' : 'is-ok'}">${updatedTodayCount}/${state.schools.length}</div>
-        <div class="metric-foot">${inProgressCount} In Progress &middot; ${doneTasks.length} Done</div>
+        <div class="metric-foot">${scInProgress} In Progress &middot; ${scDone} Done</div>
       </button>
+    </section>
+
+    <section class="surface dash-action-bar" style="margin-bottom:18px;padding:12px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--ink-secondary);">
+        <label class="checkbox-row" style="margin:0;gap:6px;cursor:pointer;" title="Pause 2h P0 SLA clock outside Mon–Sat 10:00–19:30 IST">
+          <input type="checkbox" id="chk-office-sla" ${officeSlaOn ? 'checked' : ''} />
+          Office-hrs P0 clock
+        </label>
+        <label class="checkbox-row" style="margin:0;gap:6px;cursor:pointer;" title="Opt-in browser notifications at IST checkpoints and 30m before P0 SLA breach (tab open)">
+          <input type="checkbox" id="chk-browser-notif" ${notifOn ? 'checked' : ''} />
+          Browser nudges
+        </label>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-open-recurring">Recurring (${(state.recurringTasks || []).length})</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-open-report-archive">Report Archive (${archiveCount})</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-close-day" title="Snapshot all schools into usage log, copy Report to Sathwik, and archive it">Close the Day</button>
+      </div>
     </section>
 
     <div class="overview-grid">
@@ -109,8 +146,8 @@ export function renderDashboard(container, state, ctx) {
                 : queue
                     .map((task) => {
                       const owner = byMember.get(task.ownerId);
-                      const timer = getP0TimerState(task, nowMs);
-                      const flags = getTaskFlags(task, now);
+                      const timer = getP0TimerState(task, nowMs, timerOpts);
+                      const flags = getTaskFlags(task, now, timerOpts);
                       const fu = getTaskFollowUpState(task, now);
                       return `
                         <article class="bottleneck-item" style="${fu?.code === 'MISSED' ? 'background:#fff9f8;' : ''}">
@@ -143,12 +180,44 @@ export function renderDashboard(container, state, ctx) {
                                 ? `<button type="button" class="btn btn-ghost btn-sm" data-tomorrow-task="${esc(task.id)}" title="Push follow-up to tomorrow">+1d</button>`
                                 : ''
                             }
-                            <button type="button" class="btn btn-secondary btn-sm" data-escalate-task="${esc(task.id)}" title="Copy Sathwik escalation text">Report</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-escalate-task="${esc(task.id)}" title="Copy Sathwik escalation text">${task.reportedToSathwik ? 'Re-send' : 'Report'}</button>
                             ${renderStatusToggle(task.id, task.status, 'data-toggle-task')}
                           </div>
                         </article>
                       `;
                     })
+                    .join('')
+            }
+          </div>
+        </section>
+
+        <section class="surface" aria-labelledby="waiting-title">
+          <div class="surface-header">
+            <div>
+              <h2 class="surface-title" id="waiting-title">Waiting on Others</h2>
+              <p class="surface-sub">Sorted by oldest pending response across tasks &amp; requirements</p>
+            </div>
+            <span class="pill-stream">${waitingGroups.reduce((s, g) => s + g.entries.length, 0)} open</span>
+          </div>
+          <div class="surface-body">
+            ${
+              waitingGroups.length === 0
+                ? `<div class="empty-state" style="padding:16px 0;"><strong>No pending chases</strong>Set "Waiting on" inside any task inspector or requirement card.</div>`
+                : waitingGroups
+                    .map((g) => `
+                      <div class="compact-handoff">
+                        <div class="handoff-route">
+                          <span>${esc(g.waitingOnName)} &middot; <span class="pill-stream">${g.entries.length} item${g.entries.length === 1 ? '' : 's'}</span></span>
+                          <button type="button" class="btn btn-secondary btn-sm" data-copy-chase="${esc(g.waitingOnId)}">Copy nudge</button>
+                        </div>
+                        <div style="font-size:12px;color:var(--ink-secondary);margin-top:5px;">
+                          ${g.entries
+                            .slice(0, 3)
+                            .map((e) => `<div>&bull; <span class="task-id">${esc(e.item.id)}</span> ${esc(e.item.title)} <strong style="${e.chase.overdue ? 'color:var(--risk-fg);' : ''}">(${e.chase.daysWaiting}d)</strong></div>`)
+                            .join('')}
+                        </div>
+                      </div>
+                    `)
                     .join('')
             }
           </div>
@@ -225,7 +294,9 @@ export function renderDashboard(container, state, ctx) {
           <div class="surface-header">
             <div>
               <h2 class="surface-title" id="routine-title">Daily Routine Checkpoints (IST)</h2>
-              <p class="surface-sub">Office hours: <strong>10:00 AM &ndash; 7:30 PM IST</strong> &middot; Now: <strong>${esc(ist.label)}</strong></p>
+              <p class="surface-sub">
+                Now: <strong>${esc(ist.label)}</strong> &middot; This week: <strong>${streak.hit}/${streak.total}</strong> hit
+              </p>
             </div>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-morning">Morning Brief</button>
           </div>
@@ -260,7 +331,7 @@ export function renderDashboard(container, state, ctx) {
           <div class="surface-body">
             ${[
               ...pendingReqs
-                .filter((r) => getRequirementFlags(r).length > 0)
+                .filter((r) => getRequirementFlags(r, { members: state.members, now }).length > 0)
                 .slice(0, 3)
                 .map(
                   (r) => `
@@ -268,7 +339,7 @@ export function renderDashboard(container, state, ctx) {
                       <div class="handoff-route">
                         <span>${esc(r.id)}: ${esc(r.title)}</span>
                       </div>
-                      <div style="margin:5px 0 8px;">${renderFlags(getRequirementFlags(r))}</div>
+                      <div style="margin:5px 0 8px;">${renderFlags(getRequirementFlags(r, { members: state.members, now }))}</div>
                       ${
                         r.venuApproved && !r.taggedKumarAnanya
                           ? `<button type="button" class="btn btn-primary btn-sm" data-copy-req-tag="${esc(r.id)}">Copy @Kumar @Ananya Tag</button>`
@@ -322,6 +393,10 @@ export function renderDashboard(container, state, ctx) {
     btn.addEventListener('click', () => ctx.copyP0Escalation(btn.dataset.escalateTask));
   });
 
+  container.querySelectorAll('[data-copy-chase]').forEach((btn) => {
+    btn.addEventListener('click', () => ctx.copyWaitingOnNudge(btn.dataset.copyChase));
+  });
+
   container.querySelectorAll('[data-toggle-cp]').forEach((chk) => {
     chk.addEventListener('change', () => ctx.toggleCheckpoint(chk.dataset.toggleCp));
   });
@@ -333,4 +408,9 @@ export function renderDashboard(container, state, ctx) {
   container.querySelector('#btn-copy-morning')?.addEventListener('click', () => ctx.copyMorningBrief());
   container.querySelector('#dash-btn-checkin')?.addEventListener('click', () => ctx.checkInToday());
   container.querySelector('#dash-btn-checkout')?.addEventListener('click', () => ctx.checkOutToday());
+  container.querySelector('#btn-close-day')?.addEventListener('click', () => ctx.closeTheDay());
+  container.querySelector('#btn-open-report-archive')?.addEventListener('click', () => ctx.openReportArchiveModal());
+  container.querySelector('#btn-open-recurring')?.addEventListener('click', () => ctx.openRecurringModal());
+  container.querySelector('#chk-office-sla')?.addEventListener('change', (e) => ctx.toggleOfficeHoursSla(e.target.checked));
+  container.querySelector('#chk-browser-notif')?.addEventListener('change', (e) => ctx.toggleBrowserNotifications(e.target.checked));
 }

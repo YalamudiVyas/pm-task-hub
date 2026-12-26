@@ -1,61 +1,108 @@
 /**
  * Client-side store for Turtil Ops & Release Hub backed by localStorage
- * with reactive updates, undo snapshots, JSON import/export, and CSV export.
+ * with reactive updates, undo snapshots, silent inline edits, JSON import/export,
+ * 90-day usage/routine/report logs, recurring task generation, and releases.
  */
 
 import { createTurtilSeedState } from './seed.js';
 import { wouldCreateCycle } from './graph.js';
-import { todayISO, getISTMinutesNow } from './turtil-rules.js';
+import {
+  todayISO,
+  addDaysISO,
+  getISTMinutesNow,
+  generateDueRecurring,
+  isDone,
+} from './turtil-rules.js';
 
 const STORAGE_KEY = 'turtil-ops-hub:workspace:v3';
+const LEGACY_STORAGE_KEY = 'turtil-ops-hub:workspace:v2';
+const LOG_RETENTION_DAYS = 90;
 
 function clone(val) {
   return JSON.parse(JSON.stringify(val));
 }
 
-function normalizeState(raw) {
+function normalizeStatus(val) {
+  if (val === 'Done' || val === 'done') return 'Done';
+  if (val === 'In Progress' || val === 'in_progress' || val === 'In progress') return 'In Progress';
+  return 'Not Done';
+}
+
+function migrateSingleUsp(usp, fallback = 'Institution Desk') {
+  if (!usp) return fallback;
+  return usp === 'Content / Branding Page' ? 'Branding Page' : usp;
+}
+
+function migrateUspList(list) {
+  if (!Array.isArray(list)) return [];
+  const out = new Set();
+  for (const u of list) {
+    if (u === 'Content / Branding Page') {
+      out.add('Content');
+      out.add('Branding Page');
+    } else if (u) {
+      out.add(u);
+    }
+  }
+  return [...out];
+}
+
+function trimByDate(list, dateKey = 'date', days = LOG_RETENTION_DAYS, todayStr = todayISO()) {
+  if (!Array.isArray(list)) return [];
+  const cutoff = addDaysISO(todayStr, -days);
+  return list.filter((entry) => {
+    const d = String(entry?.[dateKey] || '').slice(0, 10);
+    return !d || d >= cutoff;
+  });
+}
+
+function normalizeLinks(links) {
+  if (!Array.isArray(links)) return [];
+  return links
+    .filter((l) => l && typeof l.url === 'string' && l.url.trim())
+    .map((l) => ({
+      label: String(l.label || '').trim() || 'Link',
+      url: String(l.url).trim(),
+    }));
+}
+
+export function normalizeState(raw) {
   const seed = createTurtilSeedState();
   if (!raw || !Array.isArray(raw.tasks) || !Array.isArray(raw.members)) {
     return seed;
   }
   const istDate = getISTMinutesNow().dateKey;
-  const routine =
-    raw.routine && raw.routine.dateKey === istDate
-      ? raw.routine
-      : { dateKey: istDate, checked: {} };
 
-  const migrateSingleUsp = (usp, fallback = 'Institution Desk') => {
-    if (!usp) return fallback;
-    return usp === 'Content / Branding Page' ? 'Branding Page' : usp;
-  };
-  const migrateUspList = (list) => {
-    if (!Array.isArray(list)) return [];
-    const out = new Set();
-    for (const u of list) {
-      if (u === 'Content / Branding Page') {
-        out.add('Content');
-        out.add('Branding Page');
-      } else if (u) {
-        out.add(u);
-      }
+  // Preserve previous day's routine inside routineLog before rolling over.
+  const baseRoutineLog = Array.isArray(raw.routineLog) ? [...raw.routineLog] : [];
+  let routine = { dateKey: istDate, checked: {} };
+  if (raw.routine && raw.routine.dateKey === istDate) {
+    routine = {
+      dateKey: istDate,
+      checked: raw.routine.checked && typeof raw.routine.checked === 'object' ? { ...raw.routine.checked } : {},
+    };
+  } else if (raw.routine && raw.routine.dateKey && raw.routine.checked && Object.keys(raw.routine.checked).length > 0) {
+    if (!baseRoutineLog.some((r) => r.date === raw.routine.dateKey)) {
+      baseRoutineLog.push({ date: raw.routine.dateKey, checked: { ...raw.routine.checked } });
     }
-    return [...out];
-  };
-
-  const normalizeStatus = (val) => {
-    if (val === 'Done' || val === 'done') return 'Done';
-    if (val === 'In Progress' || val === 'in_progress' || val === 'In progress') return 'In Progress';
-    return 'Not Done';
-  };
+  }
 
   return {
+    ...raw,
     version: 3,
     project: raw.project || seed.project,
     members: raw.members,
     tasks: raw.tasks.map((t) => ({
       ...t,
       status: normalizeStatus(t.status),
-      priority: t.priority === 'P0' || t.priority === 'P1' || t.priority === 'P2' ? t.priority : t.priority === 'critical' ? 'P0' : t.priority === 'high' ? 'P1' : 'P2',
+      priority:
+        t.priority === 'P0' || t.priority === 'P1' || t.priority === 'P2'
+          ? t.priority
+          : t.priority === 'critical'
+          ? 'P0'
+          : t.priority === 'high'
+          ? 'P1'
+          : 'P2',
       ownerId: t.ownerId || t.assigneeId || raw.members[0]?.id || 'vyas',
       category: t.category || 'QA & Bugs',
       product: t.product || 'Expertz Web',
@@ -65,12 +112,31 @@ function normalizeState(raw) {
       followUpDate: t.followUpDate || '',
       hasOnePageReq: t.hasOnePageReq !== undefined ? Boolean(t.hasOnePageReq) : true,
       salesBlocker: Boolean(t.salesBlocker),
+      reportedToSathwik: Boolean(t.reportedToSathwik),
+      reportedToSathwikAt: t.reportedToSathwikAt || null,
+      waitingOnId: t.waitingOnId || '',
+      askedAt: t.askedAt || '',
+      chaseAfterDays: Number(t.chaseAfterDays) > 0 ? Number(t.chaseAfterDays) : 2,
+      links: normalizeLinks(t.links),
+      recurringId: t.recurringId || '',
     })),
     requirements: Array.isArray(raw.requirements)
-      ? raw.requirements.map((r) => ({ ...r, usp: migrateSingleUsp(r.usp), status: normalizeStatus(r.status) }))
+      ? raw.requirements.map((r) => ({
+          ...r,
+          usp: migrateSingleUsp(r.usp),
+          status: normalizeStatus(r.status),
+          waitingOnId: r.waitingOnId || '',
+          askedAt: r.askedAt || '',
+          chaseAfterDays: Number(r.chaseAfterDays) > 0 ? Number(r.chaseAfterDays) : 2,
+          links: normalizeLinks(r.links),
+        }))
       : seed.requirements,
     salesItems: Array.isArray(raw.salesItems)
-      ? raw.salesItems.map((s) => ({ ...s, usp: migrateSingleUsp(s.usp, 'Admissions'), status: normalizeStatus(s.status) }))
+      ? raw.salesItems.map((s) => ({
+          ...s,
+          usp: migrateSingleUsp(s.usp, 'Admissions'),
+          status: normalizeStatus(s.status),
+        }))
       : seed.salesItems,
     schools: Array.isArray(raw.schools)
       ? raw.schools.map((s) => ({
@@ -91,13 +157,35 @@ function normalizeState(raw) {
         }))
       : seed.schools,
     routine,
+    attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
+    usageLog: trimByDate(Array.isArray(raw.usageLog) ? raw.usageLog : [], 'date', LOG_RETENTION_DAYS, istDate),
+    routineLog: trimByDate(baseRoutineLog, 'date', LOG_RETENTION_DAYS, istDate),
+    reportArchive: trimByDate(Array.isArray(raw.reportArchive) ? raw.reportArchive : [], 'date', LOG_RETENTION_DAYS, istDate),
+    recurringTasks: Array.isArray(raw.recurringTasks) ? raw.recurringTasks : seed.recurringTasks,
+    releases: Array.isArray(raw.releases) ? raw.releases : seed.releases,
+    settings: {
+      officeHoursSla: Boolean(raw.settings?.officeHoursSla),
+      browserNotifications: Boolean(raw.settings?.browserNotifications),
+    },
   };
 }
 
 function loadInitialState() {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return normalizeState(createTurtilSeedState());
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return normalizeState(createTurtilSeedState());
+    }
+    let raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      // Migrate orphaned v2 workspace into v3 seamlessly.
+      const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacy) {
+        const migrated = normalizeState(JSON.parse(legacy));
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+        return migrated;
+      }
+      return normalizeState(createTurtilSeedState());
+    }
     return normalizeState(JSON.parse(raw));
   } catch {
     return normalizeState(createTurtilSeedState());
@@ -127,13 +215,21 @@ class WorkspaceStore {
     return () => this.localChangeListeners.delete(fn);
   }
 
-  emit(fromRemote = false) {
+  persistLocal() {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      }
     } catch {
       // Ignore storage quota or private browsing errors gracefully.
     }
-    for (const fn of this.listeners) fn(this.state);
+  }
+
+  emit(fromRemote = false, options = {}) {
+    this.persistLocal();
+    if (!options.silent) {
+      for (const fn of this.listeners) fn(this.state);
+    }
     if (!fromRemote) {
       for (const fn of this.localChangeListeners) fn(this.state);
     }
@@ -161,7 +257,7 @@ class WorkspaceStore {
 
   nextId(prefix, list, start = 100) {
     let maxNum = start;
-    for (const item of list) {
+    for (const item of list || []) {
       const m = String(item.id || '').match(/(\d+)$/);
       if (m) maxNum = Math.max(maxNum, Number(m[1]));
     }
@@ -169,30 +265,38 @@ class WorkspaceStore {
   }
 
   /* ---- Sheet 1: Tasks & P0 Log ---- */
-  addTask(data) {
+  addTask(data, options = {}) {
     const id = this.nextId('TRT', this.state.tasks, 100);
+    const status = normalizeStatus(data.status);
     const task = {
       id,
-      title: data.title.trim(),
+      title: String(data.title || '').trim(),
       category: data.category || 'QA & Bugs',
       product: data.product || 'Expertz Web',
       usp: data.usp || 'Institution Desk',
-      client: (data.client || 'All Clients').trim(),
+      client: String(data.client || 'All Clients').trim(),
       ownerId: data.ownerId || this.state.members[0]?.id || 'vyas',
       priority: data.priority || 'P1',
-      status: data.status === 'Done' ? 'Done' : data.status === 'In Progress' ? 'In Progress' : 'Not Done',
+      status,
       reportedAt: data.reportedAt || new Date().toISOString(),
-      completedAt: data.status === 'Done' ? new Date().toISOString() : null,
+      completedAt: status === 'Done' ? new Date().toISOString() : null,
       dueDate: data.dueDate || todayISO(),
       followUpDate: data.followUpDate || '',
       hasOnePageReq: data.hasOnePageReq !== undefined ? Boolean(data.hasOnePageReq) : data.category !== 'Requirements & Design',
       salesBlocker: Boolean(data.salesBlocker),
+      reportedToSathwik: Boolean(data.reportedToSathwik),
+      reportedToSathwikAt: data.reportedToSathwikAt || null,
+      waitingOnId: data.waitingOnId || '',
+      askedAt: data.askedAt || (data.waitingOnId ? todayISO() : ''),
+      chaseAfterDays: Number(data.chaseAfterDays) > 0 ? Number(data.chaseAfterDays) : 2,
+      links: normalizeLinks(data.links),
+      recurringId: data.recurringId || '',
       blockedBy: Array.isArray(data.blockedBy) ? [...new Set(data.blockedBy)] : [],
       externalBlocker: data.externalBlocker || null,
-      notes: (data.notes || '').trim(),
+      notes: String(data.notes || '').trim(),
     };
     this.state.tasks.unshift(task);
-    this.emit();
+    if (!options.batch) this.emit();
     return task;
   }
 
@@ -204,44 +308,52 @@ class WorkspaceStore {
     const created = [];
     for (const line of lines) {
       created.push(
-        this.addTask({
-          title: line,
-          category: defaults.category || 'QA & Bugs',
-          product: defaults.product || 'Expertz Web',
-          usp: defaults.usp || 'Institution Desk',
-          priority: defaults.priority || 'P1',
-          ownerId: defaults.ownerId || 'vyas',
-          client: defaults.client || 'All Clients',
-          status: 'Not Done',
-        })
+        this.addTask(
+          {
+            title: line,
+            category: defaults.category || 'QA & Bugs',
+            product: defaults.product || 'Expertz Web',
+            usp: defaults.usp || 'Institution Desk',
+            priority: defaults.priority || 'P1',
+            ownerId: defaults.ownerId || 'vyas',
+            client: defaults.client || 'All Clients',
+            status: 'Not Done',
+          },
+          { batch: true }
+        )
       );
     }
+    if (created.length > 0) this.emit();
     return created;
   }
 
-  updateTask(taskId, patch) {
+  updateTask(taskId, patch, options = {}) {
     const task = this.state.tasks.find((t) => t.id === taskId);
     if (!task) return null;
-    if (patch.status === 'Done' && task.status !== 'Done') {
-      patch.completedAt = new Date().toISOString();
-    } else if (patch.status && patch.status !== 'Done' && task.status === 'Done') {
-      patch.completedAt = null;
+    const nextPatch = { ...patch };
+    if (nextPatch.status === 'Done' && task.status !== 'Done') {
+      nextPatch.completedAt = new Date().toISOString();
+    } else if (nextPatch.status && nextPatch.status !== 'Done' && task.status === 'Done') {
+      nextPatch.completedAt = null;
     }
-    Object.assign(task, patch);
-    this.emit();
+    if (nextPatch.waitingOnId && !task.askedAt && nextPatch.askedAt === undefined) {
+      nextPatch.askedAt = todayISO();
+    } else if (nextPatch.waitingOnId === '' && nextPatch.askedAt === undefined) {
+      nextPatch.askedAt = '';
+    }
+    Object.assign(task, nextPatch);
+    this.emit(false, options);
     return task;
   }
 
   setTaskStatus(taskId, status) {
-    const valid = status === 'Done' || status === 'In Progress' ? status : 'Not Done';
-    return this.updateTask(taskId, { status: valid });
+    return this.updateTask(taskId, { status: normalizeStatus(status) });
   }
 
   toggleTaskStatus(taskId) {
     const task = this.state.tasks.find((t) => t.id === taskId);
     if (!task) return null;
-    const next = task.status === 'Done' ? 'Not Done' : 'Done';
-    return this.updateTask(taskId, { status: next });
+    return this.updateTask(taskId, { status: isDone(task) ? 'Not Done' : 'Done' });
   }
 
   deleteTask(taskId) {
@@ -256,6 +368,22 @@ class WorkspaceStore {
     }
     this.emit();
     return true;
+  }
+
+  addTaskLink(taskId, label, url) {
+    const task = this.state.tasks.find((t) => t.id === taskId);
+    if (!task || !url?.trim()) return null;
+    task.links = [...normalizeLinks(task.links), { label: (label || 'Link').trim(), url: url.trim() }];
+    this.emit();
+    return task;
+  }
+
+  removeTaskLink(taskId, index) {
+    const task = this.state.tasks.find((t) => t.id === taskId);
+    if (!task) return null;
+    task.links = normalizeLinks(task.links).filter((_, i) => i !== index);
+    this.emit();
+    return task;
   }
 
   addDependency(taskId, blockerId) {
@@ -306,18 +434,22 @@ class WorkspaceStore {
     const id = this.nextId('REQ', this.state.requirements, 0);
     const req = {
       id,
-      title: data.title.trim(),
+      title: String(data.title || '').trim(),
       product: data.product || 'Expertz Web',
       usp: data.usp || 'Institution Desk',
-      client: (data.client || 'All Clients').trim(),
+      client: String(data.client || 'All Clients').trim(),
       ownerId: data.ownerId || 'vyas',
-      docUrl: (data.docUrl || '').trim(),
-      summary: (data.summary || '').trim(),
+      docUrl: String(data.docUrl || '').trim(),
+      summary: String(data.summary || '').trim(),
       onePageDocReady: Boolean(data.onePageDocReady),
       venuApproved: Boolean(data.venuApproved),
       taggedKumarAnanya: Boolean(data.taggedKumarAnanya),
-      priorityStatus: (data.priorityStatus || 'Pending').trim(),
+      priorityStatus: String(data.priorityStatus || 'Pending').trim(),
       designStarted: Boolean(data.designStarted),
+      waitingOnId: data.waitingOnId || '',
+      askedAt: data.askedAt || (data.waitingOnId ? todayISO() : ''),
+      chaseAfterDays: Number(data.chaseAfterDays) > 0 ? Number(data.chaseAfterDays) : 2,
+      links: normalizeLinks(data.links),
       status: 'Not Done',
       updatedAt: todayISO(),
     };
@@ -326,11 +458,17 @@ class WorkspaceStore {
     return req;
   }
 
-  updateRequirement(reqId, patch) {
+  updateRequirement(reqId, patch, options = {}) {
     const req = this.state.requirements.find((r) => r.id === reqId);
     if (!req) return null;
-    Object.assign(req, patch, { updatedAt: todayISO() });
-    this.emit();
+    const nextPatch = { ...patch, updatedAt: todayISO() };
+    if (nextPatch.waitingOnId && !req.askedAt && nextPatch.askedAt === undefined) {
+      nextPatch.askedAt = todayISO();
+    } else if (nextPatch.waitingOnId === '' && nextPatch.askedAt === undefined) {
+      nextPatch.askedAt = '';
+    }
+    Object.assign(req, nextPatch);
+    this.emit(false, options);
     return req;
   }
 
@@ -345,26 +483,26 @@ class WorkspaceStore {
     const id = this.nextId('SLS', this.state.salesItems, 0);
     const item = {
       id,
-      client: data.client.trim(),
+      client: String(data.client || '').trim(),
       onboardingDate: data.onboardingDate || todayISO(),
-      feature: data.feature.trim(),
+      feature: String(data.feature || '').trim(),
       product: data.product || 'Expertz Web',
       usp: data.usp || 'Admissions',
       featureSupported: data.featureSupported || 'No',
       ownerId: data.ownerId || 'vyas',
       status: 'Not Done',
-      notes: (data.notes || '').trim(),
+      notes: String(data.notes || '').trim(),
     };
     this.state.salesItems.unshift(item);
     this.emit();
     return item;
   }
 
-  updateSalesItem(id, patch) {
+  updateSalesItem(id, patch, options = {}) {
     const item = this.state.salesItems.find((s) => s.id === id);
     if (!item) return null;
     Object.assign(item, patch);
-    this.emit();
+    this.emit(false, options);
     return item;
   }
 
@@ -393,47 +531,85 @@ class WorkspaceStore {
     });
   }
 
-  /* ---- Sheet 4: Client & School Usage (SharePoint-aligned) ---- */
+  /* ---- Sheet 4: Client & School Usage + 90-Day Usage Log ---- */
+  upsertUsageSnapshot(school, dateStr = todayISO()) {
+    if (!Array.isArray(this.state.usageLog)) this.state.usageLog = [];
+    const entry = {
+      date: dateStr,
+      schoolId: school.id,
+      schoolName: school.schoolName,
+      client: school.client || '',
+      usingNow: school.usingNow || '',
+      health: school.health || 'Active',
+      apps: [...(school.activeApps || [])],
+      usps: [...(school.activeUsps || [])],
+      note: school.notes || '',
+    };
+    const idx = this.state.usageLog.findIndex(
+      (e) => e.date === dateStr && e.schoolId === school.id
+    );
+    if (idx >= 0) this.state.usageLog[idx] = entry;
+    else this.state.usageLog.push(entry);
+    this.state.usageLog = trimByDate(this.state.usageLog, 'date', LOG_RETENTION_DAYS, dateStr);
+  }
+
+  snapshotAllSchoolsToday(dateStr = todayISO()) {
+    for (const sc of this.state.schools || []) {
+      this.upsertUsageSnapshot(sc, dateStr);
+    }
+    this.emit();
+  }
+
   addSchool(data) {
     const id = this.nextId('SCH', this.state.schools, 0);
     const school = {
       id,
-      client: (data.client || data.city || 'Other').trim(),
-      schoolName: data.schoolName.trim(),
-      city: (data.city || '').trim(),
-      salesperson: (data.salesperson || '').trim(),
-      contact: (data.contact || '').trim(),
+      client: String(data.client || data.city || 'Other').trim(),
+      schoolName: String(data.schoolName || '').trim(),
+      city: String(data.city || '').trim(),
+      salesperson: String(data.salesperson || '').trim(),
+      contact: String(data.contact || '').trim(),
       onboarded: data.onboarded || 'YES',
       usingNow: data.usingNow ?? 'No',
-      reasonNotUsing: (data.reasonNotUsing || '').trim(),
-      needs: (data.needs || '').trim(),
+      reasonNotUsing: String(data.reasonNotUsing || '').trim(),
+      needs: String(data.needs || '').trim(),
       ktGiven: data.ktGiven || 'No',
       nextFollowUpDate: data.nextFollowUpDate || '',
-      followUpBy: (data.followUpBy || '').trim(),
-      status: data.status === 'Done' ? 'Done' : 'Not Done',
+      followUpBy: String(data.followUpBy || '').trim(),
+      status: normalizeStatus(data.status),
       activeApps: Array.isArray(data.activeApps) ? data.activeApps : ['Expertz Web'],
       activeUsps: Array.isArray(data.activeUsps) ? data.activeUsps : ['Admissions'],
       health: data.health || 'Active',
       lastUpdated: data.lastUpdated || todayISO(),
-      notes: (data.notes || '').trim(),
+      notes: String(data.notes || '').trim(),
     };
     this.state.schools.unshift(school);
+    this.upsertUsageSnapshot(school, school.lastUpdated);
     this.emit();
     return school;
   }
 
-  updateSchool(id, patch) {
+  updateSchool(id, patch, options = {}) {
     const sc = this.state.schools.find((s) => s.id === id);
     if (!sc) return null;
+    const keys = Object.keys(patch || {});
+    const isStatusOnly = keys.length === 1 && keys[0] === 'status';
     Object.assign(sc, patch);
-    this.emit();
+    if (!isStatusOnly) {
+      const today = todayISO();
+      sc.lastUpdated = today;
+      this.upsertUsageSnapshot(sc, today);
+    }
+    this.emit(false, options);
     return sc;
   }
 
   markSchoolCheckedToday(id) {
     const sc = this.state.schools.find((s) => s.id === id);
     if (!sc) return null;
-    sc.lastUpdated = todayISO();
+    const today = todayISO();
+    sc.lastUpdated = today;
+    this.upsertUsageSnapshot(sc, today);
     this.emit();
     return sc;
   }
@@ -445,7 +621,9 @@ class WorkspaceStore {
     if (set.has(appName)) set.delete(appName);
     else set.add(appName);
     sc.activeApps = [...set];
-    sc.lastUpdated = todayISO();
+    const today = todayISO();
+    sc.lastUpdated = today;
+    this.upsertUsageSnapshot(sc, today);
     this.emit();
     return sc;
   }
@@ -457,7 +635,9 @@ class WorkspaceStore {
     if (set.has(uspName)) set.delete(uspName);
     else set.add(uspName);
     sc.activeUsps = [...set];
-    sc.lastUpdated = todayISO();
+    const today = todayISO();
+    sc.lastUpdated = today;
+    this.upsertUsageSnapshot(sc, today);
     this.emit();
     return sc;
   }
@@ -468,9 +648,117 @@ class WorkspaceStore {
     this.emit();
   }
 
+  /* ---- Sheet 6: Releases ---- */
+  addRelease(data) {
+    if (!Array.isArray(this.state.releases)) this.state.releases = [];
+    const id = this.nextId('REL', this.state.releases, 0);
+    const rel = {
+      id,
+      product: data.product || 'Expertz Web',
+      version: String(data.version || '').trim(),
+      environment: data.environment || 'Staging',
+      state: data.state || 'Merged',
+      issuesClosed: String(data.issuesClosed || '').trim(),
+      verifiedBy: data.verifiedBy || 'vyas',
+      releasedAt: data.releasedAt || todayISO(),
+      notes: String(data.notes || '').trim(),
+    };
+    this.state.releases.unshift(rel);
+    this.emit();
+    return rel;
+  }
+
+  updateRelease(id, patch, options = {}) {
+    const rel = (this.state.releases || []).find((r) => r.id === id);
+    if (!rel) return null;
+    Object.assign(rel, patch);
+    this.emit(false, options);
+    return rel;
+  }
+
+  deleteRelease(id) {
+    this.captureUndo(`Deleted ${id}`);
+    this.state.releases = (this.state.releases || []).filter((r) => r.id !== id);
+    this.emit();
+  }
+
+  /* ---- Recurring Tasks ---- */
+  addRecurringTask(data) {
+    if (!Array.isArray(this.state.recurringTasks)) this.state.recurringTasks = [];
+    const id = this.nextId('REC', this.state.recurringTasks, 0);
+    const tpl = {
+      id,
+      title: String(data.title || '').trim(),
+      category: data.category || 'QA & Bugs',
+      product: data.product || 'Expertz Web',
+      usp: data.usp || 'Institution Desk',
+      client: String(data.client || 'All Clients').trim(),
+      ownerId: data.ownerId || 'vyas',
+      priority: data.priority || 'P2',
+      frequency: data.frequency || 'weekdays',
+      dayOfWeek: data.dayOfWeek !== undefined ? Number(data.dayOfWeek) : 1,
+      dayOfMonth: data.dayOfMonth !== undefined ? Number(data.dayOfMonth) : 1,
+      dueTime: data.dueTime || '10:00',
+      enabled: data.enabled !== false,
+      lastGeneratedDate: '',
+    };
+    this.state.recurringTasks.push(tpl);
+    this.emit();
+    return tpl;
+  }
+
+  updateRecurringTask(id, patch) {
+    const tpl = (this.state.recurringTasks || []).find((r) => r.id === id);
+    if (!tpl) return null;
+    Object.assign(tpl, patch);
+    this.emit();
+    return tpl;
+  }
+
+  deleteRecurringTask(id) {
+    this.captureUndo(`Removed recurring ${id}`);
+    this.state.recurringTasks = (this.state.recurringTasks || []).filter((r) => r.id !== id);
+    this.emit();
+  }
+
+  runRecurringGenerator(todayStr = todayISO(), emitIfChanged = true) {
+    const { tasksToAdd, nextRecurringTasks } = generateDueRecurring(this.state, todayStr);
+    const changed =
+      tasksToAdd.length > 0 ||
+      JSON.stringify(nextRecurringTasks) !== JSON.stringify(this.state.recurringTasks || []);
+    if (!changed) return 0;
+    this.state.recurringTasks = nextRecurringTasks;
+    for (const payload of tasksToAdd) {
+      this.addTask(payload, { batch: true });
+    }
+    if (emitIfChanged) this.emit();
+    else this.persistLocal();
+    return tasksToAdd.length;
+  }
+
+  /* ---- Report Archive ---- */
+  archiveReport(text, now = new Date()) {
+    if (!Array.isArray(this.state.reportArchive)) this.state.reportArchive = [];
+    const date = todayISO(now);
+    const coveredP0Ids = (this.state.tasks || [])
+      .filter((t) => t.priority === 'P0' && !isDone(t))
+      .map((t) => t.id);
+    const entry = {
+      id: this.nextId('RPT', this.state.reportArchive, 0),
+      date,
+      createdAt: now.toISOString(),
+      coveredP0Ids,
+      text,
+    };
+    this.state.reportArchive.unshift(entry);
+    this.state.reportArchive = trimByDate(this.state.reportArchive, 'date', LOG_RETENTION_DAYS, date);
+    this.emit();
+    return entry;
+  }
+
   /* ---- Team & Roles ---- */
   addMember(data) {
-    const name = data.name.trim();
+    const name = String(data.name || '').trim();
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `m-${Date.now()}`;
     let id = slug;
     let n = 2;
@@ -481,9 +769,9 @@ class WorkspaceStore {
     const member = {
       id,
       name,
-      role: (data.role || 'Developer').trim(),
-      team: (data.team || 'Engineering').trim(),
-      area: (data.area || '').trim(),
+      role: String(data.role || 'Developer').trim(),
+      team: String(data.team || 'Engineering').trim(),
+      area: String(data.area || '').trim(),
       initials,
       color: palette[this.state.members.length % palette.length],
       capacityHours: 36,
@@ -493,7 +781,7 @@ class WorkspaceStore {
     return member;
   }
 
-  updateMember(memberId, patch) {
+  updateMember(memberId, patch, options = {}) {
     const m = this.state.members.find((x) => x.id === memberId);
     if (!m) return null;
     Object.assign(m, patch);
@@ -501,22 +789,28 @@ class WorkspaceStore {
       const parts = m.name.trim().split(/\s+/).filter(Boolean);
       m.initials = (parts.length >= 2 ? parts[0][0] + parts[parts.length - 1][0] : m.name.slice(0, 2)).toUpperCase();
     }
-    this.emit();
+    this.emit(false, options);
     return m;
   }
 
-  /* ---- Daily Checkpoints (9:30 / 11:30 / 1:30 / 4:00 / 6:00 IST) ---- */
+  /* ---- Daily Checkpoints (9:30 / 11:30 / 1:30 / 4:00 / 6:00 IST) + routineLog ---- */
   toggleCheckpoint(cpId) {
     const istDate = getISTMinutesNow().dateKey;
     if (!this.state.routine || this.state.routine.dateKey !== istDate) {
       this.state.routine = { dateKey: istDate, checked: {} };
     }
     this.state.routine.checked[cpId] = !this.state.routine.checked[cpId];
+    if (!Array.isArray(this.state.routineLog)) this.state.routineLog = [];
+    const idx = this.state.routineLog.findIndex((r) => r.date === istDate);
+    const snapshot = { date: istDate, checked: { ...this.state.routine.checked } };
+    if (idx >= 0) this.state.routineLog[idx] = snapshot;
+    else this.state.routineLog.push(snapshot);
+    this.state.routineLog = trimByDate(this.state.routineLog, 'date', LOG_RETENTION_DAYS, istDate);
     this.emit();
   }
 
   /* ---- Attendance (Check-In / Check-Out) ---- */
-  upsertAttendance(dateStr, patch) {
+  upsertAttendance(dateStr, patch, options = {}) {
     if (!Array.isArray(this.state.attendance)) this.state.attendance = [];
     let entry = this.state.attendance.find((a) => a.date === dateStr);
     if (!entry) {
@@ -532,7 +826,7 @@ class WorkspaceStore {
     }
     Object.assign(entry, patch);
     this.state.attendance.sort((a, b) => b.date.localeCompare(a.date));
-    this.emit();
+    this.emit(false, options);
     return entry;
   }
 
@@ -540,6 +834,37 @@ class WorkspaceStore {
     this.captureUndo(`Removed attendance ${dateStr}`);
     this.state.attendance = (this.state.attendance || []).filter((a) => a.date !== dateStr);
     this.emit();
+  }
+
+  /* ---- Settings & Size Guard ---- */
+  updateSettings(patch) {
+    this.state.settings = { ...(this.state.settings || {}), ...patch };
+    this.emit();
+  }
+
+  getDocSizeBytes() {
+    const json = JSON.stringify(this.state);
+    return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(json).length : json.length;
+  }
+
+  archiveOldDoneTasks(days = 90) {
+    const cutoff = addDaysISO(todayISO(), -days);
+    const toArchive = [];
+    const kept = [];
+    for (const t of this.state.tasks || []) {
+      const doneDate = String(t.completedAt || t.dueDate || '').slice(0, 10);
+      if (isDone(t) && doneDate && doneDate < cutoff) {
+        toArchive.push(t);
+      } else {
+        kept.push(t);
+      }
+    }
+    if (toArchive.length > 0) {
+      this.captureUndo(`Archived ${toArchive.length} old Done tasks`);
+      this.state.tasks = kept;
+      this.emit();
+    }
+    return toArchive;
   }
 
   exportJSON() {

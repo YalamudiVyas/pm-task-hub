@@ -1,6 +1,7 @@
 /**
  * Pure coordination rules, automatic flags, 2-hour P0 SLA timers,
- * IST daily checkpoints, and Sathwik/Teams message builders for
+ * IST daily checkpoints, chase states, recurring task generation,
+ * CSV/ICS builders, and Sathwik/Teams message builders for
  * Vyas Y's Turtil Release, QA & Coordination Hub.
  * Works identically in the browser and Node's built-in test runner.
  */
@@ -34,9 +35,14 @@ export const TASK_CATEGORIES = [
   'QA & Bugs',
 ];
 
+export const RELEASE_ENVS = ['Dev', 'Staging', 'Prod'];
+export const RELEASE_STATES = ['Merged', 'Deployed', 'Verified', 'Blocked'];
+
 export const OFFICE_HOURS = {
   start: '10:00',
   end: '19:30',
+  startMin: 10 * 60, // 600
+  endMin: 19 * 60 + 30, // 1170
   label: '10:00 AM – 7:30 PM IST',
 };
 
@@ -50,6 +56,29 @@ export const DAILY_CHECKPOINTS = [
 
 export const P0_SLA_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const P0_WARN_MS = 90 * 60 * 1000; // 1h 30m (30 min left)
+export const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000; // UTC+5:30
+
+/**
+ * Shared canonical status predicates (treats legacy 'done' safely).
+ */
+export function isDone(item) {
+  const s = item?.status;
+  return s === 'Done' || s === 'done';
+}
+
+export function isOpen(item) {
+  return !isDone(item);
+}
+
+/**
+ * Single canonical definition of a Sales Onboarding Blocker.
+ * Open item + committed onboarding date + feature supported is No or Partial.
+ */
+export function isSalesBlocker(item) {
+  if (!item || isDone(item)) return false;
+  const unsupported = item.featureSupported === 'No' || item.featureSupported === 'Partial';
+  return Boolean(item.onboardingDate) && unsupported;
+}
 
 /**
  * Formats milliseconds into HH:MM:SS or Xh Ym compact text.
@@ -67,38 +96,130 @@ export function formatDuration(ms, compact = false) {
 }
 
 /**
- * Returns today's date string in YYYY-MM-DD (local time or IST helper).
+ * Computes current IST (UTC+5:30) wall-clock fields safely regardless of device TZ.
  */
-export function todayISO(now = new Date()) {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-export function daysUntilDate(dateStr, now = new Date()) {
-  if (!dateStr) return null;
-  const target = new Date(dateStr.length === 10 ? `${dateStr}T00:00:00` : dateStr);
-  if (Number.isNaN(target.getTime())) return null;
-  const ref = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const tDay = new Date(target.getFullYear(), target.getMonth(), target.getDate());
-  return Math.round((tDay.getTime() - ref.getTime()) / 86400000);
+export function getISTMinutesNow(now = new Date()) {
+  const ref = now instanceof Date ? now : new Date(now);
+  const ist = new Date(ref.getTime() + IST_OFFSET_MS);
+  const y = ist.getUTCFullYear();
+  const mo = ist.getUTCMonth() + 1;
+  const d = ist.getUTCDate();
+  const h = ist.getUTCHours();
+  const min = ist.getUTCMinutes();
+  const dayOfWeek = ist.getUTCDay(); // 0 = Sun ... 6 = Sat
+  const hh = String(h).padStart(2, '0');
+  const mm = String(min).padStart(2, '0');
+  const h12 = h % 12 || 12;
+  const period = h >= 12 ? 'PM' : 'AM';
+  return {
+    totalMinutes: h * 60 + min,
+    hour: h,
+    minute: min,
+    dayOfWeek,
+    hhmm: `${hh}:${mm}`,
+    label: `${h12}:${mm} ${period}`,
+    dateKey: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+  };
 }
 
 /**
- * Computes current IST time (UTC+5:30) hours and minutes.
+ * Formats an ISO timestamp as 24h IST HH:MM (e.g., "14:05").
  */
-export function getISTMinutesNow(now = new Date()) {
-  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
-  const ist = new Date(utcMs + 5.5 * 3600000);
-  const hh = String(ist.getHours()).padStart(2, '0');
-  const mm = String(ist.getMinutes()).padStart(2, '0');
-  return {
-    totalMinutes: ist.getHours() * 60 + ist.getMinutes(),
-    hhmm: `${hh}:${mm}`,
-    label: ist.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }),
-    dateKey: `${ist.getFullYear()}-${String(ist.getMonth() + 1).padStart(2, '0')}-${String(ist.getDate()).padStart(2, '0')}`,
-  };
+export function formatISTTime(isoOrMs) {
+  if (!isoOrMs) return '';
+  const d = isoOrMs instanceof Date ? isoOrMs : new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) return '';
+  return getISTMinutesNow(d).hhmm;
+}
+
+/**
+ * Returns today's date string in YYYY-MM-DD in IST (immune to device timezone).
+ */
+export function todayISO(now = new Date()) {
+  return getISTMinutesNow(now).dateKey;
+}
+
+/**
+ * Parses YYYY-MM-DD (or ISO timestamp in IST) to UTC midnight epoch ms.
+ */
+function parseDateKeyUTC(dateStr) {
+  if (!dateStr) return null;
+  const s = String(dateStr).trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m && s.length === 10) {
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  const parsed = new Date(s);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const key = getISTMinutesNow(parsed).dateKey;
+  const [y, mo, d] = key.split('-').map(Number);
+  return Date.UTC(y, mo - 1, d);
+}
+
+/**
+ * Integer calendar days from IST today (or ref `now`) until `dateStr`.
+ * Negative = overdue / in the past.
+ */
+export function daysUntilDate(dateStr, now = new Date()) {
+  const targetMs = parseDateKeyUTC(dateStr);
+  if (targetMs === null) return null;
+  const refMs = parseDateKeyUTC(todayISO(now));
+  if (refMs === null) return null;
+  return Math.round((targetMs - refMs) / 86400000);
+}
+
+/**
+ * Returns YYYY-MM-DD shifted by deltaDays using UTC date math (TZ-safe).
+ */
+export function addDaysISO(dateStr, deltaDays = 1) {
+  const baseMs = dateStr && String(dateStr).length >= 10
+    ? parseDateKeyUTC(String(dateStr).slice(0, 10))
+    : parseDateKeyUTC(todayISO());
+  if (baseMs === null) return todayISO();
+  const shifted = new Date(baseMs + deltaDays * 86400000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * True when instant falls inside Turtil office hours (Mon–Sat, 10:00–19:30 IST).
+ */
+export function isWithinOfficeHoursIST(msOrDate = Date.now()) {
+  const d = msOrDate instanceof Date ? msOrDate : new Date(msOrDate);
+  const ist = getISTMinutesNow(d);
+  if (ist.dayOfWeek === 0) return false; // Sunday off
+  return ist.totalMinutes >= OFFICE_HOURS.startMin && ist.totalMinutes < OFFICE_HOURS.endMin;
+}
+
+/**
+ * Computes elapsed milliseconds falling within Mon–Sat 10:00–19:30 IST between startMs and endMs.
+ */
+export function computeOfficeHoursElapsedMs(startMs, endMs) {
+  if (endMs <= startMs) return 0;
+  let total = 0;
+  const startKey = getISTMinutesNow(new Date(startMs)).dateKey;
+  const endKey = getISTMinutesNow(new Date(endMs)).dateKey;
+  let cursorKey = startKey;
+  let guard = 0;
+  while (guard < 400) {
+    guard += 1;
+    const [y, mo, d] = cursorKey.split('-').map(Number);
+    const utcMidnight = Date.UTC(y, mo - 1, d);
+    const istMidnightUtcMs = utcMidnight - IST_OFFSET_MS;
+    const dow = new Date(utcMidnight).getUTCDay();
+    if (dow !== 0) {
+      const winStart = istMidnightUtcMs + OFFICE_HOURS.startMin * 60000;
+      const winEnd = istMidnightUtcMs + OFFICE_HOURS.endMin * 60000;
+      const lo = Math.max(startMs, winStart);
+      const hi = Math.min(endMs, winEnd);
+      if (hi > lo) total += hi - lo;
+    }
+    if (cursorKey >= endKey) break;
+    cursorKey = addDaysISO(cursorKey, 1);
+  }
+  return total;
 }
 
 export function parseTimeToMinutes(hhmm) {
@@ -131,6 +252,7 @@ export function formatTime12h(hhmm) {
 
 /**
  * Computes daily attendance metrics against office hours (default 10:00 AM – 7:30 PM IST).
+ * Supports overnight shifts cleanly when explicitly flagged or notes mention overnight.
  */
 export function getAttendanceStats(entry, officeStart = OFFICE_HOURS.start, officeEnd = OFFICE_HOURS.end) {
   if (!entry || entry.mode === 'Leave') {
@@ -187,7 +309,14 @@ export function getAttendanceStats(entry, officeStart = OFFICE_HOURS.start, offi
       flags.push({ kind: 'teal', code: 'OVERTIME', label: `+${formatMinutesHM(overtimeMinutes)} extra` });
     }
   } else if (outMins !== null && outMins < inMins) {
-    flags.push({ kind: 'risk', code: 'INVALID_RANGE', label: 'Check-out before Check-in' });
+    // Handle late-night release deployments crossing midnight gracefully
+    if (entry.overnight || (inMins >= 18 * 60 && outMins <= 6 * 60)) {
+      workedMinutes = (24 * 60 - inMins) + outMins;
+      status = 'Complete';
+      flags.push({ kind: 'teal', code: 'OVERNIGHT', label: 'Overnight shift' });
+    } else {
+      flags.push({ kind: 'risk', code: 'INVALID_RANGE', label: 'Check-out before Check-in' });
+    }
   }
 
   return {
@@ -215,27 +344,54 @@ export function getNextCheckpointId(now = new Date()) {
 
 /**
  * Computes the 2-hour P0 SLA timer state for a task.
+ * Supports optional officeHoursOnly mode (pauses outside Mon–Sat 10:00–19:30 IST).
  */
-export function getP0TimerState(task, now = Date.now()) {
+export function getP0TimerState(task, now = Date.now(), options = {}) {
   if (!task || task.priority !== 'P0') return null;
-  const startMs = new Date(task.reportedAt || task.createdAt || now).getTime();
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const startMs = new Date(task.reportedAt || task.createdAt || nowMs).getTime();
   if (Number.isNaN(startMs)) return null;
+  const officeHoursOnly = Boolean(options.officeHoursOnly);
 
-  if (task.status === 'Done') {
-    const endMs = task.completedAt ? new Date(task.completedAt).getTime() : startMs;
-    const elapsedMs = Math.max(0, endMs - startMs);
+  if (isDone(task)) {
+    if (!task.completedAt) {
+      return {
+        elapsedMs: 0,
+        remainingMs: 0,
+        overByMs: 0,
+        level: 'resolved',
+        shouldEscalate: false,
+        paused: false,
+        reportedToSathwik: Boolean(task.reportedToSathwik),
+        reportedToSathwikAt: task.reportedToSathwikAt || null,
+        label: 'Closed',
+        shortTimer: 'Closed',
+      };
+    }
+    const endMs = new Date(task.completedAt).getTime();
+    const elapsedMs = Number.isNaN(endMs)
+      ? 0
+      : officeHoursOnly
+      ? computeOfficeHoursElapsedMs(startMs, endMs)
+      : Math.max(0, endMs - startMs);
     return {
       elapsedMs,
       remainingMs: 0,
       overByMs: Math.max(0, elapsedMs - P0_SLA_MS),
       level: 'resolved',
       shouldEscalate: false,
+      paused: false,
+      reportedToSathwik: Boolean(task.reportedToSathwik),
+      reportedToSathwikAt: task.reportedToSathwikAt || null,
       label: `Closed in ${formatDuration(elapsedMs, true)}`,
       shortTimer: formatDuration(elapsedMs, false),
     };
   }
 
-  const elapsedMs = Math.max(0, now - startMs);
+  const elapsedMs = officeHoursOnly
+    ? computeOfficeHoursElapsedMs(startMs, nowMs)
+    : Math.max(0, nowMs - startMs);
+  const paused = officeHoursOnly && !isWithinOfficeHoursIST(nowMs);
   const remainingMs = P0_SLA_MS - elapsedMs;
   const overByMs = Math.max(0, elapsedMs - P0_SLA_MS);
 
@@ -248,26 +404,58 @@ export function getP0TimerState(task, now = Date.now()) {
     level = 'warn';
     label = `${formatDuration(remainingMs, true)} left`;
   }
+  if (paused && level !== 'breached') {
+    label = `Clock Paused · ${formatDuration(remainingMs, true)} left`;
+  } else if (paused && level === 'breached') {
+    label = `BREACHED +${formatDuration(overByMs, true)} (Paused)`;
+  }
 
   return {
     elapsedMs,
     remainingMs,
     overByMs,
     level,
+    paused,
     shouldEscalate: elapsedMs >= P0_SLA_MS,
+    reportedToSathwik: Boolean(task.reportedToSathwik),
+    reportedToSathwikAt: task.reportedToSathwikAt || null,
     label,
     shortTimer: formatDuration(elapsedMs, false),
   };
 }
 
 /**
- * Automatic carry-forward follow-up state for a task (keeps binary Done/Not Done status intact).
+ * Computes chasing / "waiting on person" state for tasks and requirements.
+ */
+export function getChaseState(item, members = [], now = new Date()) {
+  if (!item || isDone(item)) return null;
+  if (!item.waitingOnId || !item.askedAt) return null;
+  const delta = daysUntilDate(item.askedAt, now);
+  if (delta === null) return null;
+  const daysWaiting = Math.max(0, -delta);
+  const chaseAfterDays = Math.max(1, Number(item.chaseAfterDays) || 2);
+  const member = members.find((m) => m.id === item.waitingOnId);
+  const name = member?.name || item.waitingOnId;
+  const overdue = daysWaiting >= chaseAfterDays;
+  return {
+    waitingOnId: item.waitingOnId,
+    waitingOnName: name,
+    askedAt: item.askedAt,
+    daysWaiting,
+    chaseAfterDays,
+    overdue,
+    label: `Waiting on ${name} (${daysWaiting}d)`,
+    shortLabel: `${name.split(' ')[0]} · ${daysWaiting}d`,
+  };
+}
+
+/**
+ * Automatic carry-forward follow-up state for a task (preserves Not Done / In Progress / Done).
  * Uses followUpDate if set, otherwise falls back to dueDate.
- * Any Not Done task with target date earlier than today automatically rolls into today's list
- * as MISSED ("Missed · Follow Up") while preserving the original date.
+ * Recurring instances from prior days close as MISSED_RECURRING instead of piling up carry-forward clones.
  */
 export function getTaskFollowUpState(task, now = new Date()) {
-  if (!task || task.status === 'Done') return null;
+  if (!task || isDone(task)) return null;
   const targetDate = task.followUpDate || task.dueDate || '';
   if (!targetDate) return null;
 
@@ -277,6 +465,16 @@ export function getTaskFollowUpState(task, now = new Date()) {
 
   if (delta < 0) {
     const daysLate = Math.abs(delta);
+    if (task.recurringId) {
+      return {
+        code: 'MISSED_RECURRING',
+        kind: 'neutral',
+        daysLate,
+        targetDate,
+        label: `Missed routine (${targetDate})`,
+        shortLabel: 'Missed routine',
+      };
+    }
     return {
       code: 'MISSED',
       kind: 'risk',
@@ -309,18 +507,31 @@ export function getTaskFollowUpState(task, now = new Date()) {
 /**
  * Automatic flags for Tasks & P0 Log rows.
  */
-export function getTaskFlags(task, now = new Date()) {
+export function getTaskFlags(task, now = new Date(), options = {}) {
   const flags = [];
-  if (task.status === 'Done') return flags;
+  if (isDone(task)) return flags;
 
-  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const refDate = now instanceof Date ? now : new Date(now);
+  const nowMs = refDate.getTime();
 
   if (task.priority === 'P0') {
-    const timer = getP0TimerState(task, nowMs);
+    const timer = getP0TimerState(task, nowMs, options);
     if (timer?.level === 'breached') {
-      flags.push({ kind: 'risk', code: 'ESCALATE_SATHWIK', label: 'ESCALATE > 2h' });
+      if (task.reportedToSathwik) {
+        const hhmm = formatISTTime(task.reportedToSathwikAt);
+        flags.push({
+          kind: 'teal',
+          code: 'REPORTED_SATHWIK',
+          label: `Reported ✓${hhmm ? ` ${hhmm}` : ''}`,
+        });
+      } else {
+        flags.push({ kind: 'risk', code: 'ESCALATE_SATHWIK', label: 'ESCALATE > 2h' });
+      }
     } else if (timer?.level === 'warn') {
       flags.push({ kind: 'warn', code: 'SLA_WARN', label: 'SLA < 30m' });
+    }
+    if (timer?.paused) {
+      flags.push({ kind: 'teal', code: 'CLOCK_PAUSED', label: 'Clock Paused' });
     }
   }
 
@@ -336,7 +547,12 @@ export function getTaskFlags(task, now = new Date()) {
     flags.push({ kind: 'risk', code: 'BLOCKED', label: `Blocked: ${task.externalBlocker.waitingOn}` });
   }
 
-  const followUp = getTaskFollowUpState(task, now instanceof Date ? now : new Date(nowMs));
+  const chase = getChaseState(task, options.members || [], refDate);
+  if (chase?.overdue) {
+    flags.push({ kind: 'warn', code: 'CHASE_OVERDUE', label: `Chase ${chase.shortLabel}` });
+  }
+
+  const followUp = getTaskFollowUpState(task, refDate);
   if (followUp?.code === 'MISSED') {
     flags.push({ kind: 'risk', code: 'MISSED_FOLLOWUP', label: followUp.label });
   } else if (followUp?.code === 'DUE_TODAY') {
@@ -349,9 +565,9 @@ export function getTaskFlags(task, now = new Date()) {
 /**
  * Automatic flags for Sheet 2: Requirements & Design Gate.
  */
-export function getRequirementFlags(req) {
+export function getRequirementFlags(req, options = {}) {
   const flags = [];
-  if (req.status === 'Done') return flags;
+  if (isDone(req)) return flags;
 
   if (!req.onePageDocReady) {
     flags.push({ kind: 'risk', code: 'REQ_MISSING', label: 'No 1-Page Req Yet' });
@@ -367,6 +583,11 @@ export function getRequirementFlags(req) {
     flags.push({ kind: 'risk', code: 'RULE_VIOLATION', label: 'Design Before Req!' });
   }
 
+  const chase = getChaseState(req, options.members || [], options.now || new Date());
+  if (chase?.overdue) {
+    flags.push({ kind: 'warn', code: 'CHASE_OVERDUE', label: `Chase ${chase.shortLabel}` });
+  }
+
   return flags;
 }
 
@@ -375,12 +596,12 @@ export function getRequirementFlags(req) {
  */
 export function getSalesBlockerFlags(item, now = new Date()) {
   const flags = [];
-  if (item.status === 'Done') return flags;
+  if (isDone(item)) return flags;
 
   const isUnsupported = item.featureSupported === 'No' || item.featureSupported === 'Partial';
   const days = daysUntilDate(item.onboardingDate, now);
 
-  if (item.onboardingDate && isUnsupported) {
+  if (isSalesBlocker(item)) {
     flags.push({ kind: 'risk', code: 'SALES_P0_BLOCKER', label: 'Sales Onboarding Blocker' });
   }
 
@@ -395,25 +616,25 @@ export function getSalesBlockerFlags(item, now = new Date()) {
   return flags;
 }
 
+const USAGE_CONFLICT_RE = /\b(started|starting|began|begun|will start|will use|now using|have started|are using|using it|in use)\b|\busing\b.*\btoday\b/i;
+
 /**
  * Automatic flags for Sheet 4: School Usage & SharePoint Onboarding Tracker.
  */
 export function getSchoolUsageFlags(school, todayStr = todayISO()) {
   const flags = [];
-  if (school.status === 'Done') return flags;
+  if (isDone(school)) return flags;
 
-  const refDate = new Date(`${todayStr}T00:00:00`);
+  const refDate = new Date(parseDateKeyUTC(todayStr) ?? Date.now());
 
-  if (school.onboarded === 'NO') {
+  if (String(school.onboarded || '').toUpperCase() === 'NO') {
     flags.push({ kind: 'warn', code: 'NOT_ONBOARDED', label: 'Not Onboarded' });
   }
 
-  // Catch contradiction like ECIL/Neredmet: Using="No" but remarks say they started using it.
-  if (
-    String(school.usingNow || '').toLowerCase() === 'no' &&
-    /\busing\b.*\btoday\b|\bstarted using\b|\bare using\b/i.test(String(school.notes || ''))
-  ) {
-    flags.push({ kind: 'risk', code: 'CHECK_CONFLICT', label: 'Conflict: Remarks Say Using' });
+  // Catch contradiction like "Using = No" while reason or remarks say "will use" / "are using" / "started".
+  const combinedText = `${school.reasonNotUsing || ''} ${school.notes || ''}`;
+  if (String(school.usingNow || '').toLowerCase() === 'no' && USAGE_CONFLICT_RE.test(combinedText)) {
+    flags.push({ kind: 'risk', code: 'CHECK_CONFLICT', label: 'Conflict: Text Says Using' });
   }
 
   if (school.needs && String(school.needs).trim()) {
@@ -456,10 +677,136 @@ export function getSchoolUsageFlags(school, todayStr = todayISO()) {
 }
 
 /**
+ * Computes per-client group rollups across all schools (count, using now, dark USPs, oldest follow-up).
+ */
+export function computeClientRollups(schools = [], todayStr = todayISO()) {
+  const refDate = new Date(parseDateKeyUTC(todayStr) ?? Date.now());
+  const byClient = new Map();
+  for (const sc of schools) {
+    const key = (sc.client || sc.city || 'Other').trim() || 'Other';
+    if (!byClient.has(key)) byClient.set(key, []);
+    byClient.get(key).push(sc);
+  }
+  const rollups = [];
+  for (const [client, list] of byClient.entries()) {
+    const usingCount = list.filter((s) => String(s.usingNow || '').toLowerCase() === 'yes').length;
+    const checkedToday = list.filter((s) => s.lastUpdated === todayStr).length;
+    const blockedCount = list.filter((s) => s.health === 'Blocked').length;
+    const usedUsps = new Set();
+    for (const s of list) {
+      for (const u of s.activeUsps || []) usedUsps.add(u);
+    }
+    const darkUsps = USPS.filter((u) => !usedUsps.has(u));
+    let oldestFollowUpDays = null;
+    for (const s of list) {
+      if (isDone(s) || !s.nextFollowUpDate) continue;
+      const d = daysUntilDate(s.nextFollowUpDate, refDate);
+      if (d !== null && d < 0) {
+        const late = Math.abs(d);
+        if (oldestFollowUpDays === null || late > oldestFollowUpDays) oldestFollowUpDays = late;
+      }
+    }
+    rollups.push({
+      client,
+      schoolCount: list.length,
+      usingCount,
+      checkedToday,
+      blockedCount,
+      darkUsps,
+      oldestFollowUpDays,
+    });
+  }
+  return rollups.sort((a, b) => (b.oldestFollowUpDays || 0) - (a.oldestFollowUpDays || 0) || b.blockedCount - a.blockedCount);
+}
+
+/**
+ * Generates idempotent recurring task instances due on todayStr (IST).
+ * Never creates duplicates for the same recurringId + date.
+ */
+export function generateDueRecurring(state, todayStr = todayISO()) {
+  const templates = Array.isArray(state?.recurringTasks) ? state.recurringTasks : [];
+  const existingTasks = Array.isArray(state?.tasks) ? state.tasks : [];
+  const dateMs = parseDateKeyUTC(todayStr);
+  if (dateMs === null) return { tasksToAdd: [], nextRecurringTasks: templates };
+  const dateObj = new Date(dateMs);
+  const dow = dateObj.getUTCDay(); // 0=Sun..6=Sat
+  const dom = dateObj.getUTCDate();
+
+  const tasksToAdd = [];
+  const nextRecurringTasks = templates.map((tpl) => {
+    if (!tpl || tpl.enabled === false) return tpl;
+    if (tpl.lastGeneratedDate === todayStr) return tpl;
+
+    const freq = tpl.frequency || 'weekdays';
+    let isDue = false;
+    if (freq === 'daily') isDue = true;
+    else if (freq === 'weekdays') isDue = dow >= 1 && dow <= 6; // Mon–Sat for Turtil
+    else if (freq === 'weekly') isDue = dow === (Number(tpl.dayOfWeek) || 1);
+    else if (freq === 'monthly') isDue = dom === (Number(tpl.dayOfMonth) || 1);
+
+    if (!isDue) return tpl;
+
+    const alreadyExists = existingTasks.some(
+      (t) => t.recurringId === tpl.id && (t.dueDate === todayStr || t.followUpDate === todayStr)
+    );
+    if (!alreadyExists) {
+      tasksToAdd.push({
+        title: tpl.title,
+        category: tpl.category || 'QA & Bugs',
+        product: tpl.product || 'Expertz Web',
+        usp: tpl.usp || 'Institution Desk',
+        client: tpl.client || 'All Clients',
+        ownerId: tpl.ownerId || 'vyas',
+        priority: tpl.priority || 'P2',
+        status: 'Not Done',
+        dueDate: todayStr,
+        followUpDate: todayStr,
+        dueTime: tpl.dueTime || '',
+        recurringId: tpl.id,
+        hasOnePageReq: true,
+        salesBlocker: false,
+        notes: tpl.notes || `Auto-generated recurring task (${freq}${tpl.dueTime ? ` · ${tpl.dueTime} IST` : ''}).`,
+      });
+    }
+    return { ...tpl, lastGeneratedDate: todayStr };
+  });
+
+  return { tasksToAdd, nextRecurringTasks };
+}
+
+/**
+ * Computes weekly checkpoint streak from routineLog (Mon–Sat of current IST week).
+ */
+export function getWeeklyCheckpointStreak(routineLog = [], todayStr = todayISO()) {
+  const todayMs = parseDateKeyUTC(todayStr);
+  if (todayMs === null) return { hit: 0, total: 0, daysLogged: 0 };
+  const dow = new Date(todayMs).getUTCDay();
+  const offsetFromMon = (dow + 6) % 7; // Mon=0..Sun=6
+  const monday = addDaysISO(todayStr, -offsetFromMon);
+  const byDate = new Map((routineLog || []).map((r) => [r.date, r.checked || {}]));
+
+  let hit = 0;
+  let total = 0;
+  let daysLogged = 0;
+  const maxDay = Math.min(offsetFromMon, 5); // Mon..Sat
+  for (let i = 0; i <= maxDay; i++) {
+    const dStr = addDaysISO(monday, i);
+    const checked = byDate.get(dStr);
+    total += DAILY_CHECKPOINTS.length;
+    if (checked) {
+      const cnt = DAILY_CHECKPOINTS.filter((cp) => Boolean(checked[cp.id])).length;
+      hit += cnt;
+      if (cnt > 0) daysLogged += 1;
+    }
+  }
+  return { hit, total, daysLogged };
+}
+
+/**
  * Generates a ready-to-paste Teams follow-up tagging Sales/Manager for school tracker gaps.
  */
 export function buildSchoolFollowupMessage(schools, todayStr = todayISO()) {
-  const open = schools.filter((s) => s.status !== 'Done');
+  const open = schools.filter((s) => isOpen(s));
   if (open.length === 0) return 'All schools are marked Done in the usage tracker.';
   const lines = [
     `Hi @Shreya @Koushik @Venu — quick update needed on the School Usage tracker (${todayStr}):`,
@@ -483,9 +830,9 @@ export function buildSchoolFollowupMessage(schools, todayStr = todayISO()) {
 /**
  * Generates the one-click "Report to Sathwik" escalation text for a single P0 or blocker task.
  */
-export function buildP0EscalationText(task, members = [], now = Date.now()) {
+export function buildP0EscalationText(task, members = [], now = Date.now(), options = {}) {
   const owner = members.find((m) => m.id === task.ownerId)?.name || 'Unassigned';
-  const timer = getP0TimerState(task, now);
+  const timer = getP0TimerState(task, now, options);
   const lines = [
     `*P0 Update for Sathwik — ${task.id}*`,
     `Issue: ${task.title}`,
@@ -506,48 +853,101 @@ export function buildP0EscalationText(task, members = [], now = Date.now()) {
 }
 
 /**
- * Generates the full Daily "Report to Sathwik" message covering:
- * - Active P0s & SLA timers (>2h escalations)
- * - Sales onboarding blockers
- * - Per-client usage across ALL schools, apps & 5 USPs
- * - Binary Done / Not Done summary
- * - Requirements awaiting Venu / Kumar & Ananya
+ * Collects all open tasks & requirements waiting on someone, grouped by person and sorted by oldest wait.
  */
-export function buildSathwikDailyReport(state, now = new Date()) {
-  const nowMs = now.getTime();
-  const dateStr = todayISO(now);
-  const byMember = new Map(state.members.map((m) => [m.id, m]));
+export function buildWaitingOnGroups(state, now = new Date()) {
+  const members = state.members || [];
+  const items = [];
+  for (const t of state.tasks || []) {
+    const chase = getChaseState(t, members, now);
+    if (chase) items.push({ kind: 'task', item: t, chase });
+  }
+  for (const r of state.requirements || []) {
+    const chase = getChaseState(r, members, now);
+    if (chase) items.push({ kind: 'req', item: r, chase });
+  }
+  const byPerson = new Map();
+  for (const entry of items) {
+    const key = entry.chase.waitingOnId;
+    if (!byPerson.has(key)) {
+      byPerson.set(key, {
+        waitingOnId: key,
+        waitingOnName: entry.chase.waitingOnName,
+        oldestDays: 0,
+        entries: [],
+      });
+    }
+    const g = byPerson.get(key);
+    g.entries.push(entry);
+    if (entry.chase.daysWaiting > g.oldestDays) g.oldestDays = entry.chase.daysWaiting;
+  }
+  for (const g of byPerson.values()) {
+    g.entries.sort((a, b) => b.chase.daysWaiting - a.chase.daysWaiting);
+  }
+  return [...byPerson.values()].sort((a, b) => b.oldestDays - a.oldestDays || b.entries.length - a.entries.length);
+}
 
-  const openTasks = state.tasks.filter((t) => t.status !== 'Done');
+/**
+ * Generates the full Daily "Report to Sathwik" message covering:
+ * - Active P0s split into Escalated to Sathwik vs Held in team (FYI)
+ * - Sales onboarding blockers (single isSalesBlocker predicate)
+ * - Per-client usage across ALL schools, apps & missing USPs
+ * - Requirements awaiting Venu / Kumar & Ananya
+ * - Missed & Due Task Follow-Ups
+ * - Waiting on Others summary
+ * - Releases summary
+ */
+export function buildSathwikDailyReport(state, now = new Date(), options = {}) {
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const refDate = now instanceof Date ? now : new Date(nowMs);
+  const dateStr = todayISO(refDate);
+  const byMember = new Map((state.members || []).map((m) => [m.id, m]));
+  const timerOpts = { officeHoursOnly: Boolean(options.officeHoursOnly ?? state.settings?.officeHoursSla) };
+
+  const openTasks = (state.tasks || []).filter((t) => isOpen(t));
   const inProgressTasks = openTasks.filter((t) => t.status === 'In Progress');
   const notDoneTasks = openTasks.filter((t) => t.status !== 'In Progress');
-  const doneTasks = state.tasks.filter((t) => t.status === 'Done');
+  const doneTasks = (state.tasks || []).filter((t) => isDone(t));
   const openP0s = openTasks.filter((t) => t.priority === 'P0');
-  const breachedP0s = openP0s.filter((t) => getP0TimerState(t, nowMs)?.shouldEscalate);
-  const activeSalesBlockers = state.salesItems.filter(
-    (s) => s.status !== 'Done' && (s.featureSupported === 'No' || s.featureSupported === 'Partial') && s.onboardingDate
-  );
-  const pendingReqs = state.requirements.filter((r) => r.status !== 'Done');
+  const escalatedP0s = openP0s.filter((t) => t.reportedToSathwik);
+  const teamHeldP0s = openP0s.filter((t) => !t.reportedToSathwik);
+  const breachedP0s = openP0s.filter((t) => getP0TimerState(t, nowMs, timerOpts)?.shouldEscalate);
+  const activeSalesBlockers = (state.salesItems || []).filter((s) => isSalesBlocker(s));
+  const pendingReqs = (state.requirements || []).filter((r) => isOpen(r));
+
+  const formatP0Line = (t) => {
+    const timer = getP0TimerState(t, nowMs, timerOpts);
+    const owner = byMember.get(t.ownerId)?.name || 'Unassigned';
+    const tag = timer.shouldEscalate
+      ? t.reportedToSathwik
+        ? `ESCALATED ${formatISTTime(t.reportedToSathwikAt) || ''}`.trim()
+        : 'ESCALATE'
+      : t.status === 'In Progress'
+      ? 'IN PROGRESS'
+      : 'ACTIVE';
+    return `- [${tag}] ${t.id}: ${t.title} (${t.product}, ${t.client || 'All'}) — ${formatDuration(timer.elapsedMs, true)} elapsed | Owner: ${owner}`;
+  };
 
   const lines = [
     `*Turtil Daily Ops & Usage Report — ${dateStr}*`,
     `Reported by: Vyas Y (Release, QA & Sales Coordinator)`,
     `Overall Tasks: ${doneTasks.length} Done | ${inProgressTasks.length} In Progress | ${notDoneTasks.length} Not Done`,
-    `Open P0s: ${openP0s.length} (${breachedP0s.length} escalated >2h) | Sales Blockers: ${activeSalesBlockers.length} | Open Reqs: ${pendingReqs.length}`,
+    `Open P0s: ${openP0s.length} (${escalatedP0s.length} escalated to you, ${breachedP0s.length} >2h) | Sales Blockers: ${activeSalesBlockers.length} | Open Reqs: ${pendingReqs.length}`,
     '',
-    `*1. P0s & SLA Status (2h rule)*`,
+    `*1. P0s escalated to you (${escalatedP0s.length})*`,
   ];
 
-  if (openP0s.length === 0) {
-    lines.push('- No open P0 issues.');
+  if (escalatedP0s.length === 0) {
+    lines.push('- None escalated to you yet.');
   } else {
-    for (const t of openP0s) {
-      const timer = getP0TimerState(t, nowMs);
-      const owner = byMember.get(t.ownerId)?.name || 'Unassigned';
-      lines.push(
-        `- [${timer.shouldEscalate ? 'ESCALATE' : t.status === 'In Progress' ? 'IN PROGRESS' : 'ACTIVE'}] ${t.id}: ${t.title} (${t.product}, ${t.client || 'All'}) — ${formatDuration(timer.elapsedMs, true)} elapsed | Owner: ${owner}`
-      );
-    }
+    for (const t of escalatedP0s) lines.push(formatP0Line(t));
+  }
+
+  lines.push('', `*1b. P0s held in the team (FYI — ${teamHeldP0s.length})*`);
+  if (teamHeldP0s.length === 0) {
+    lines.push('- No other open P0s.');
+  } else {
+    for (const t of teamHeldP0s) lines.push(formatP0Line(t));
   }
 
   lines.push('', `*2. Sales Onboarding Blockers*`);
@@ -564,7 +964,7 @@ export function buildSathwikDailyReport(state, now = new Date()) {
 
   lines.push('', `*3. Client & School Usage (All Apps + ${USPS.length} USPs)*`);
   const byClient = new Map();
-  for (const school of state.schools) {
+  for (const school of state.schools || []) {
     const key = school.client || 'Other';
     if (!byClient.has(key)) byClient.set(key, []);
     byClient.get(key).push(school);
@@ -573,10 +973,12 @@ export function buildSathwikDailyReport(state, now = new Date()) {
     lines.push(`Client: ${client} (${schools.length} school${schools.length === 1 ? '' : 's'})`);
     for (const sc of schools) {
       const apps = (sc.activeApps || []).join(', ') || 'None active';
-      const uspCount = (sc.activeUsps || []).length;
+      const activeSet = new Set(sc.activeUsps || []);
+      const missingUsps = USPS.filter((u) => !activeSet.has(u));
       const missingTag = sc.lastUpdated === dateStr ? '' : ' [Not updated today]';
+      const missingUspLine = missingUsps.length > 0 ? ` | Missing: ${missingUsps.join(', ')}` : ' | All USPs active';
       lines.push(
-        `  - ${sc.schoolName} [${sc.health}]${missingTag}: Apps(${apps}) | USPs ${uspCount}/${USPS.length}${sc.notes ? ` — ${sc.notes}` : ''}`
+        `  - ${sc.schoolName} [${sc.health}]${missingTag}: Apps(${apps}) | USPs ${activeSet.size}/${USPS.length}${missingUspLine}${sc.notes ? ` — ${sc.notes}` : ''}`
       );
     }
   }
@@ -598,7 +1000,7 @@ export function buildSathwikDailyReport(state, now = new Date()) {
   }
 
   const missedOrDueTasks = openTasks
-    .map((t) => ({ task: t, fu: getTaskFollowUpState(t, now) }))
+    .map((t) => ({ task: t, fu: getTaskFollowUpState(t, refDate) }))
     .filter((x) => x.fu && (x.fu.code === 'MISSED' || x.fu.code === 'DUE_TODAY'))
     .sort((a, b) => b.fu.daysLate - a.fu.daysLate);
 
@@ -610,6 +1012,27 @@ export function buildSathwikDailyReport(state, now = new Date()) {
       const owner = byMember.get(task.ownerId)?.name || 'Unassigned';
       lines.push(
         `- [${fu.code === 'MISSED' ? `MISSED ${fu.daysLate}d` : 'DUE TODAY'}] ${task.id}: ${task.title} (${owner}, ${task.status}) — orig ${fu.targetDate}`
+      );
+    }
+  }
+
+  const waitingGroups = buildWaitingOnGroups(state, refDate);
+  lines.push('', `*6. Waiting on Others*`);
+  if (waitingGroups.length === 0) {
+    lines.push('- No open items waiting on others.');
+  } else {
+    const summaryParts = waitingGroups.map(
+      (g) => `${g.waitingOnName} (${g.entries.length} item${g.entries.length === 1 ? '' : 's'}, oldest ${g.oldestDays}d)`
+    );
+    lines.push(`- Waiting on: ${summaryParts.join(' · ')}`);
+  }
+
+  const releases = Array.isArray(state.releases) ? state.releases : [];
+  if (releases.length > 0) {
+    lines.push('', `*7. Releases*`);
+    for (const rel of releases.slice(0, 6)) {
+      lines.push(
+        `- ${rel.product} ${rel.version || ''} [${rel.environment || 'Prod'} — ${rel.state || 'Deployed'}]${rel.issuesClosed ? ` · Closed: ${rel.issuesClosed}` : ''}`
       );
     }
   }
@@ -639,38 +1062,27 @@ export function buildTeamsTagMessage(req) {
  * Generates a concise 9:30 AM morning kick-off reminder briefing.
  */
 export function buildMorningBriefing(state, now = new Date()) {
-  const openTasks = state.tasks.filter((t) => t.status !== 'Done');
+  const openTasks = (state.tasks || []).filter((t) => isOpen(t));
   const inProgressCount = openTasks.filter((t) => t.status === 'In Progress').length;
   const openP0s = openTasks.filter((t) => t.priority === 'P0');
-  const needVenu = state.requirements.filter((r) => r.status !== 'Done' && r.onePageDocReady && !r.venuApproved);
-  const needTag = state.requirements.filter((r) => r.status !== 'Done' && r.venuApproved && !r.taggedKumarAnanya);
-  const salesBlockers = state.salesItems.filter((s) => s.status !== 'Done' && s.featureSupported !== 'Yes');
+  const needVenu = (state.requirements || []).filter((r) => isOpen(r) && r.onePageDocReady && !r.venuApproved);
+  const needTag = (state.requirements || []).filter((r) => isOpen(r) && r.venuApproved && !r.taggedKumarAnanya);
+  const salesBlockers = (state.salesItems || []).filter((s) => isSalesBlocker(s));
 
   return [
     `*Good morning Vyas — 9:30 AM Turtil Check-in (${todayISO(now)})*`,
     `Office hours: ${OFFICE_HOURS.label}`,
     `- Open P0s to watch (2h SLA): ${openP0s.length}`,
     `- Open tasks: ${openTasks.length} (${inProgressCount} In Progress, ${openTasks.length - inProgressCount} Not Done)`,
-    `- Sales onboarding risks: ${salesBlockers.length}`,
+    `- Sales onboarding blockers: ${salesBlockers.length}`,
     `- Reqs awaiting Venu approval: ${needVenu.length} | Ready to tag Kumar & Ananya: ${needTag.length}`,
     `- Checkpoints today: 9:30 AM · 11:30 AM · 1:30 PM · 4:00 PM · 6:00 PM (wrap Report to Sathwik before 7:30 PM)`,
   ].join('\n');
 }
 
 /**
- * Returns YYYY-MM-DD shifted by deltaDays from dateStr (or today).
- */
-export function addDaysISO(dateStr, deltaDays = 1) {
-  const d = dateStr && dateStr.length === 10
-    ? new Date(`${dateStr}T00:00:00`)
-    : new Date();
-  d.setDate(d.getDate() + deltaDays);
-  return todayISO(d);
-}
-
-/**
  * Collects all workspace items scheduled for a specific YYYY-MM-DD calendar date.
- * When dateStr === todayStr, also returns carriedForwardTasks (missed open tasks from earlier dates).
+ * When dateStr === todayStr, also returns carriedForwardTasks (non-recurring missed open tasks).
  */
 export function getCalendarDayItems(state, dateStr, todayStr = todayISO()) {
   const tasks = (state.tasks || []).filter((t) => {
@@ -681,7 +1093,7 @@ export function getCalendarDayItems(state, dateStr, todayStr = todayISO()) {
   const carriedForwardTasks =
     dateStr === todayStr
       ? (state.tasks || []).filter((t) => {
-          if (t.status === 'Done') return false;
+          if (isDone(t) || t.recurringId) return false;
           const target = t.followUpDate || t.dueDate || '';
           return Boolean(target) && target < todayStr;
         })
@@ -694,16 +1106,79 @@ export function getCalendarDayItems(state, dateStr, todayStr = todayISO()) {
 }
 
 /**
- * Escapes and serializes rows to CSV for instant Google Sheets import.
+ * Formats RFC 5545 UTC timestamp YYYYMMDDTHHMMSSZ.
+ */
+function formatICSUTC(date) {
+  const y = date.getUTCFullYear();
+  const mo = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  const h = String(date.getUTCHours()).padStart(2, '0');
+  const mi = String(date.getUTCMinutes()).padStart(2, '0');
+  const s = String(date.getUTCSeconds()).padStart(2, '0');
+  return `${y}${mo}${d}T${h}${mi}${s}Z`;
+}
+
+/**
+ * Builds a valid RFC 5545 .ics calendar file for the 5 IST checkpoints (Mon–Sat)
+ * using UTC DTSTART/DTEND + mandatory DTSTAMP (no bare TZID without VTIMEZONE).
+ */
+export function buildISTRemindersICS(now = new Date()) {
+  const ref = now instanceof Date ? now : new Date(now);
+  const dtstamp = formatICSUTC(ref);
+  const ist = getISTMinutesNow(ref);
+  // If today is Sunday in IST, advance initial occurrence to Monday so DTSTART matches BYDAY.
+  const startDateKey = ist.dayOfWeek === 0 ? addDaysISO(ist.dateKey, 1) : ist.dateKey;
+  const [y, mo, d] = startDateKey.split('-').map(Number);
+
+  const events = DAILY_CHECKPOINTS.map((cp) => {
+    const [hh, mm] = cp.time.split(':').map(Number);
+    // Convert IST checkpoint time directly to UTC instant.
+    const startUtcMs = Date.UTC(y, mo - 1, d, hh, mm, 0) - IST_OFFSET_MS;
+    const startUtc = new Date(startUtcMs);
+    const endUtc = new Date(startUtcMs + 15 * 60000);
+    return [
+      'BEGIN:VEVENT',
+      `UID:${cp.id}-turtil@pm-task-hub`,
+      `DTSTAMP:${dtstamp}`,
+      `DTSTART:${formatICSUTC(startUtc)}`,
+      `DTEND:${formatICSUTC(endUtc)}`,
+      'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA',
+      `SUMMARY:Turtil ${cp.label} IST — ${cp.phase}`,
+      `DESCRIPTION:${cp.title.replace(/,/g, '\\,')} — https://yalamudivyas.github.io/pm-task-hub/`,
+      'BEGIN:VALARM',
+      'TRIGGER:-PT5M',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:Turtil ${cp.label} IST Check-in`,
+      'END:VALARM',
+      'END:VEVENT',
+    ].join('\r\n');
+  });
+
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Turtil Ops Hub//Vyas Y//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    ...events,
+    'END:VCALENDAR',
+  ].join('\r\n');
+}
+
+/**
+ * Escapes and serializes rows to CSV with formula-injection neutralization and CRLF.
  */
 export function toCSV(headers, rows) {
   const escCell = (val) => {
-    const s = String(val ?? '');
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
     if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
     return s;
   };
   return [
     headers.map(escCell).join(','),
     ...rows.map((r) => r.map(escCell).join(',')),
-  ].join('\n');
+  ].join('\r\n');
 }

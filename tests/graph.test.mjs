@@ -14,12 +14,12 @@ import {
 } from '../js/graph.js';
 
 const sampleTasks = [
-  { id: 'T-1', title: 'Spec', status: 'in_progress', priority: 'critical', assigneeId: 'a', effortHours: 10, dueDate: '2026-12-20', blockedBy: [], externalBlocker: null },
-  { id: 'T-2', title: 'API', status: 'todo', priority: 'high', assigneeId: 'a', effortHours: 18, dueDate: '2026-12-22', blockedBy: ['T-1'], externalBlocker: null },
-  { id: 'T-3', title: 'UI', status: 'todo', priority: 'high', assigneeId: 'b', effortHours: 12, dueDate: '2026-12-23', blockedBy: ['T-2'], externalBlocker: null },
-  { id: 'T-4', title: 'Legal', status: 'in_progress', priority: 'critical', assigneeId: 'b', effortHours: 6, dueDate: '2026-12-19', blockedBy: [], externalBlocker: { active: true, waitingOn: 'Legal', reason: 'Approval pending', since: '2026-12-17' } },
-  { id: 'T-5', title: 'Launch', status: 'todo', priority: 'critical', assigneeId: 'b', effortHours: 8, dueDate: '2026-12-28', blockedBy: ['T-3', 'T-4'], externalBlocker: null },
-  { id: 'T-6', title: 'Archived Note', status: 'done', priority: 'low', assigneeId: 'a', effortHours: 20, dueDate: '2026-12-10', blockedBy: [], externalBlocker: null },
+  { id: 'T-1', title: 'Spec', status: 'In Progress', priority: 'P0', ownerId: 'a', effortHours: 10, dueDate: '2026-12-20', blockedBy: [], externalBlocker: null },
+  { id: 'T-2', title: 'API', status: 'Not Done', priority: 'P1', ownerId: 'a', effortHours: 18, dueDate: '2026-12-22', blockedBy: ['T-1'], externalBlocker: null },
+  { id: 'T-3', title: 'UI', status: 'Not Done', priority: 'P1', ownerId: 'b', effortHours: 12, dueDate: '2026-12-23', blockedBy: ['T-2'], externalBlocker: null },
+  { id: 'T-4', title: 'Legal', status: 'In Progress', priority: 'P0', ownerId: 'b', effortHours: 6, dueDate: '2026-12-19', blockedBy: [], externalBlocker: { active: true, waitingOn: 'Legal', reason: 'Approval pending', since: '2026-12-17' } },
+  { id: 'T-5', title: 'Launch', status: 'Not Done', priority: 'P0', ownerId: 'b', effortHours: 8, dueDate: '2026-12-28', blockedBy: ['T-3', 'T-4'], externalBlocker: null },
+  { id: 'T-6', title: 'Archived Note', status: 'Done', priority: 'P2', ownerId: 'a', effortHours: 20, dueDate: '2026-12-10', blockedBy: [], externalBlocker: null },
 ];
 
 const sampleMembers = [
@@ -68,12 +68,27 @@ test('computeGraphLayout assigns strictly increasing columns for directed edges'
   }
 });
 
+test('computeGraphLayout marks outgoing edges from Done blockers as resolved', () => {
+  const tasks = [
+    { id: 'T-A', title: 'Upstream Done', status: 'Done', priority: 'P0', ownerId: 'a', blockedBy: [] },
+    { id: 'T-B', title: 'Middle Open', status: 'In Progress', priority: 'P1', ownerId: 'b', blockedBy: ['T-A'] },
+    { id: 'T-C', title: 'Downstream Open', status: 'Not Done', priority: 'P2', ownerId: 'b', blockedBy: ['T-B'] },
+  ];
+  const layout = computeGraphLayout(tasks);
+  const doneEdge = layout.edges.find((e) => e.id === 'T-A->T-B');
+  const openEdge = layout.edges.find((e) => e.id === 'T-B->T-C');
+  assert.ok(doneEdge, 'expected edge T-A->T-B');
+  assert.ok(openEdge, 'expected edge T-B->T-C');
+  assert.equal(doneEdge.resolved, true);
+  assert.equal(openEdge.resolved, false);
+});
+
 test('calculateTeamWorkload excludes completed tasks and flags overload', () => {
   const workloads = calculateTeamWorkload(sampleMembers, sampleTasks);
   const alex = workloads.find((w) => w.member.id === 'a');
   const bella = workloads.find((w) => w.member.id === 'b');
 
-  // Alex: T-1 (10h) + T-2 (18h) = 28h / 24h (T-6 is done, excluded).
+  // Alex: T-1 (10h) + T-2 (18h) = 28h / 24h (T-6 is Done, excluded).
   assert.equal(alex.allocatedHours, 28);
   assert.equal(alex.loadStatus, 'overloaded');
   assert.equal(alex.utilization, 117);

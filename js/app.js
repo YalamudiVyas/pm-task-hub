@@ -5,15 +5,23 @@ import {
   USP_OPTIONS,
   TASK_CATEGORIES,
   DAILY_CHECKPOINTS,
+  RELEASE_ENVS,
+  RELEASE_STATES,
   getISTMinutesNow,
+  formatISTTime,
   getP0TimerState,
   getTaskFollowUpState,
   getRequirementFlags,
+  isSalesBlocker,
+  isDone,
+  isOpen,
   buildP0EscalationText,
   buildSathwikDailyReport,
   buildTeamsTagMessage,
   buildMorningBriefing,
   buildSchoolFollowupMessage,
+  buildWaitingOnGroups,
+  buildISTRemindersICS,
   addDaysISO,
   todayISO,
 } from './turtil-rules.js';
@@ -23,6 +31,7 @@ import { renderTurtilTasks } from './views/turtil-tasks.js';
 import { renderRequirementsView } from './views/requirements.js';
 import { renderSalesView } from './views/sales.js';
 import { renderUsageView } from './views/usage.js';
+import { renderReleasesView } from './views/releases.js';
 import { renderAttendanceView } from './views/attendance.js';
 import { renderDepsAndTeam } from './views/deps-team.js';
 import { renderTaskDrawer } from './drawer.js';
@@ -49,6 +58,10 @@ const VIEW_META = {
     title: 'School Usage (Daily Report)',
     subtitle: 'Sheet 4 — per-client, all-schools status across 7 apps & 6 USPs',
   },
+  releases: {
+    title: 'Releases & Deployments',
+    subtitle: 'Sheet 6 — Dev, Staging & Prod versions, closed issues & QA verification',
+  },
   attendance: {
     title: 'Attendance Log',
     subtitle: 'Daily check-in & check-out against 10:00 AM – 7:30 PM IST office hours',
@@ -67,6 +80,7 @@ const appState = {
   taskPriority: 'All',
   taskDueOnly: false,
   showCompletedTasks: true,
+  excludeContactsCsv: false,
   attendanceMonth: getISTMinutesNow().dateKey.slice(0, 7),
   depsTeamTab: 'map',
   mapFocusId: null,
@@ -80,6 +94,7 @@ const appState = {
 };
 
 const viewRoot = document.getElementById('view-root');
+const syncBanner = document.getElementById('sync-banner');
 const p0Banner = document.getElementById('p0-banner');
 const drawerEl = document.getElementById('task-drawer');
 const drawerBackdrop = document.getElementById('drawer-backdrop');
@@ -89,8 +104,15 @@ const toastRegion = document.getElementById('toast-region');
 const sidebar = document.getElementById('sidebar');
 const sidebarBackdrop = document.getElementById('sidebar-backdrop');
 const searchInput = document.getElementById('global-search');
+const mobileSearchInput = document.getElementById('mobile-search');
 
 let toastTimer = null;
+let cloudMeta = { status: 'signed_out', message: '', email: '', dirty: false, rev: 0 };
+let pendingRemoteState = null;
+let dismissedSizeWarn = false;
+let lastFocusedEl = null;
+let lastDrawerFocusEl = null;
+const firedNotifications = new Set();
 
 function showToast(message, options = {}) {
   toastRegion.innerHTML = '';
@@ -125,9 +147,145 @@ function showUndoToast(label) {
   });
 }
 
+function downloadWorkspaceBackup() {
+  downloadFile(`turtil-ops-hub-${todayISO()}.json`, store.exportJSON(), 'application/json');
+  showToast('Exported workspace JSON backup');
+}
+
+function isUserEditing() {
+  if (!modalBackdrop.hidden || Boolean(appState.drawerTaskId)) return true;
+  const el = document.activeElement;
+  if (!el) return false;
+  const tag = el.tagName;
+  if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return false;
+  return Boolean(viewRoot.contains(el) || drawerEl.contains(el));
+}
+
+function flushPendingRemote() {
+  if (!pendingRemoteState || isUserEditing()) return;
+  const next = pendingRemoteState;
+  pendingRemoteState = null;
+  store.applyRemoteState(next);
+  renderSyncBanner();
+  showToast('Applied remote updates');
+}
+
+function renderSyncBanner() {
+  const el = syncBanner || document.getElementById('sync-banner');
+  if (!el) return;
+
+  const rows = [];
+  const docSizeBytes = store.getDocSizeBytes();
+  const docSizeKB = Math.round(docSizeBytes / 1024);
+
+  if (cloudMeta.status === 'conflict') {
+    rows.push(`
+      <div class="sync-banner-row is-conflict p0-banner-row is-breached">
+        <div style="font-size:13px;font-weight:600;">
+          Sync conflict: ${esc(cloudMeta.message || 'Another device saved newer changes.')}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-danger btn-sm" data-sync-action="reload">Reload Latest</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-sync-action="backup">Download Backup JSON</button>
+        </div>
+      </div>
+    `);
+  } else if (cloudMeta.status === 'error') {
+    rows.push(`
+      <div class="sync-banner-row is-error p0-banner-row is-breached">
+        <div style="font-size:13px;font-weight:600;">
+          Sync error: ${esc(cloudMeta.message || 'Unable to sync with cloud.')}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-danger btn-sm" data-sync-action="retry">Retry Now</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-sync-action="backup">Download Backup JSON</button>
+        </div>
+      </div>
+    `);
+  }
+
+  if (pendingRemoteState) {
+    rows.push(`
+      <div class="sync-banner-row is-remote p0-banner-row" style="background:rgba(15,92,110,0.1);border-color:rgba(15,92,110,0.35);color:var(--accent-strong,#0F5C6E);">
+        <div style="font-size:13px;font-weight:600;">
+          New changes arrived from another device.
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" class="btn btn-primary btn-sm" data-sync-action="apply-remote">Apply Update</button>
+        </div>
+      </div>
+    `);
+  }
+
+  if (docSizeBytes > 700 * 1024 && !dismissedSizeWarn) {
+    rows.push(`
+      <div class="sync-banner-row is-size-warn p0-banner-row is-warn">
+        <div style="font-size:13px;font-weight:600;">
+          Workspace size warning: ${docSizeKB.toLocaleString()} KB of 1,024 KB Firestore limit used.
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" data-sync-action="archive-90d">Archive Done &gt;90d</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-sync-action="dismiss-size">Dismiss</button>
+        </div>
+      </div>
+    `);
+  }
+
+  if (rows.length === 0) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+
+  el.hidden = false;
+  el.innerHTML = rows.join('');
+
+  el.querySelector('[data-sync-action="reload"]')?.addEventListener('click', () => {
+    pendingRemoteState = null;
+    cloud.reloadLatest();
+    renderSyncBanner();
+  });
+  el.querySelector('[data-sync-action="retry"]')?.addEventListener('click', () => {
+    cloud.retryNow();
+  });
+  el.querySelector('[data-sync-action="backup"]')?.addEventListener('click', downloadWorkspaceBackup);
+  el.querySelector('[data-sync-action="apply-remote"]')?.addEventListener('click', () => {
+    if (!pendingRemoteState) return;
+    const next = pendingRemoteState;
+    pendingRemoteState = null;
+    store.applyRemoteState(next);
+    renderSyncBanner();
+    showToast('Applied remote updates');
+  });
+  el.querySelector('[data-sync-action="archive-90d"]')?.addEventListener('click', () => {
+    const cutoff = addDaysISO(todayISO(), -90);
+    const eligible = (store.getState().tasks || []).filter((t) => {
+      const doneDate = String(t.completedAt || t.dueDate || '').slice(0, 10);
+      return isDone(t) && doneDate && doneDate < cutoff;
+    });
+    if (eligible.length === 0) {
+      showToast('No Done tasks older than 90 days to archive');
+      return;
+    }
+    downloadFile(
+      `turtil-archived-done-${todayISO()}.json`,
+      JSON.stringify({ archivedAt: new Date().toISOString(), tasks: eligible }, null, 2),
+      'application/json'
+    );
+    const archived = store.archiveOldDoneTasks(90);
+    renderSyncBanner();
+    showUndoToast(`Archived ${archived.length} Done task${archived.length === 1 ? '' : 's'} (>90d)`);
+  });
+  el.querySelector('[data-sync-action="dismiss-size"]')?.addEventListener('click', () => {
+    dismissedSizeWarn = true;
+    renderSyncBanner();
+  });
+}
+
 function renderP0Banner(state) {
   const nowMs = Date.now();
-  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && t.status !== 'Done');
+  const timerOpts = { officeHoursOnly: Boolean(state.settings?.officeHoursSla) };
+  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && isOpen(t));
   if (openP0s.length === 0) {
     p0Banner.hidden = true;
     p0Banner.innerHTML = '';
@@ -137,7 +295,18 @@ function renderP0Banner(state) {
   p0Banner.hidden = false;
   p0Banner.innerHTML = openP0s
     .map((t) => {
-      const timer = getP0TimerState(t, nowMs);
+      const timer = getP0TimerState(t, nowMs, timerOpts);
+      const reportedHHMM = t.reportedToSathwik ? formatISTTime(t.reportedToSathwikAt) : '';
+      const btnClass = t.reportedToSathwik
+        ? 'btn-secondary'
+        : timer.shouldEscalate
+        ? 'btn-danger'
+        : 'btn-secondary';
+      const btnLabel = t.reportedToSathwik
+        ? `Reported${reportedHHMM ? ` ${reportedHHMM}` : ''} — re-send`
+        : timer.shouldEscalate
+        ? 'Escalate to Sathwik'
+        : 'Report P0';
       return `
         <div class="p0-banner-row is-${timer.level}">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
@@ -147,8 +316,8 @@ function renderP0Banner(state) {
             <span class="pill-stream">${esc(t.product)}</span>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
-            <button type="button" class="btn ${timer.shouldEscalate ? 'btn-danger' : 'btn-secondary'} btn-sm" data-banner-escalate="${esc(t.id)}">
-              ${timer.shouldEscalate ? 'Escalate to Sathwik' : 'Report P0'}
+            <button type="button" class="btn ${btnClass} btn-sm" data-banner-escalate="${esc(t.id)}">
+              ${esc(btnLabel)}
             </button>
             <button type="button" class="btn btn-ghost btn-sm" data-banner-done="${esc(t.id)}">Mark Done</button>
           </div>
@@ -168,11 +337,22 @@ function renderP0Banner(state) {
   );
 }
 
+function fireBrowserNotification(key, title, body) {
+  if (firedNotifications.has(key)) return;
+  firedNotifications.add(key);
+  try {
+    new Notification(title, { body, tag: key });
+  } catch {
+    // Ignore restricted notification contexts gracefully.
+  }
+}
+
 function updateLiveTimers() {
   const state = store.getState();
   const now = new Date();
   const nowMs = now.getTime();
   const ist = getISTMinutesNow(now);
+  const timerOpts = { officeHoursOnly: Boolean(state.settings?.officeHoursSla) };
   const clockEl = document.getElementById('sidebar-ist-clock');
   if (clockEl) clockEl.textContent = `IST ${ist.label}`;
 
@@ -180,26 +360,51 @@ function updateLiveTimers() {
     const taskId = el.dataset.liveTimer;
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
-    const timer = getP0TimerState(task, nowMs);
+    const timer = getP0TimerState(task, nowMs, timerOpts);
     if (!timer) return;
     const inTable = el.closest('.data-table');
     el.textContent = inTable ? timer.shortTimer : `${timer.shortTimer} · ${timer.label}`;
     el.className = `p0-timer-pill is-${timer.level}`;
   });
+
+  if (
+    state.settings?.browserNotifications &&
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted'
+  ) {
+    for (const cp of DAILY_CHECKPOINTS) {
+      if (cp.time === ist.hhmm) {
+        fireBrowserNotification(
+          `cp:${ist.dateKey}:${cp.id}`,
+          `Turtil ${cp.label} IST — ${cp.phase}`,
+          cp.title
+        );
+      }
+    }
+    for (const task of state.tasks) {
+      if (task.priority !== 'P0' || isDone(task)) continue;
+      const timer = getP0TimerState(task, nowMs, timerOpts);
+      if (timer && timer.level === 'warn') {
+        fireBrowserNotification(
+          `p0warn:${task.id}:${ist.dateKey}`,
+          `P0 SLA < 30m: ${task.id}`,
+          `${task.title} — ${timer.label}`
+        );
+      }
+    }
+  }
 }
 
 function updateChrome(state) {
   const nowMs = Date.now();
   const today = todayISO();
 
-  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && t.status !== 'Done').length;
+  const openP0s = state.tasks.filter((t) => t.priority === 'P0' && isOpen(t)).length;
   const reqActions = state.requirements.filter(
-    (r) => r.status !== 'Done' && getRequirementFlags(r).length > 0
+    (r) => isOpen(r) && getRequirementFlags(r).length > 0
   ).length;
-  const salesBlockers = state.salesItems.filter(
-    (s) => s.status !== 'Done' && s.onboardingDate && s.featureSupported !== 'Yes'
-  ).length;
-  const staleSchools = state.schools.filter((s) => s.lastUpdated !== today).length;
+  const salesBlockers = state.salesItems.filter((s) => isSalesBlocker(s)).length;
+  const staleSchools = state.schools.filter((s) => !isDone(s) && s.lastUpdated !== today).length;
   const nowDate = new Date(nowMs);
   const dueOrMissedTasks = state.tasks.filter((t) => {
     const fu = getTaskFollowUpState(t, nowDate);
@@ -226,6 +431,7 @@ function updateChrome(state) {
     btn.classList.toggle('is-active', btn.dataset.view === appState.view);
   });
 
+  renderSyncBanner();
   renderP0Banner(state);
   const ist = getISTMinutesNow(new Date(nowMs));
   const clockEl = document.getElementById('sidebar-ist-clock');
@@ -237,19 +443,46 @@ function closeMobileSidebar() {
   sidebarBackdrop.hidden = true;
 }
 
+function getFocusableElements(container) {
+  if (!container) return [];
+  return [
+    ...container.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    ),
+  ].filter((el) => el.offsetParent !== null || el === document.activeElement);
+}
+
+function focusFirst(container) {
+  const list = getFocusableElements(container);
+  if (list.length > 0) list[0].focus();
+}
+
 function openDrawer(taskId) {
+  if (!appState.drawerTaskId) {
+    lastDrawerFocusEl = document.activeElement;
+  }
   appState.drawerTaskId = taskId;
   drawerBackdrop.hidden = false;
   drawerEl.classList.add('is-open');
   drawerEl.setAttribute('aria-hidden', 'false');
   renderTaskDrawer(drawerEl, store.getState(), taskId, ctx);
+  if (!drawerEl.contains(document.activeElement)) {
+    focusFirst(drawerEl);
+  }
 }
 
 function closeDrawer() {
+  if (!appState.drawerTaskId) return;
   appState.drawerTaskId = null;
   drawerEl.classList.remove('is-open');
   drawerEl.setAttribute('aria-hidden', 'true');
   drawerBackdrop.hidden = true;
+  const restoreEl = lastDrawerFocusEl;
+  lastDrawerFocusEl = null;
+  if (restoreEl && restoreEl.isConnected && typeof restoreEl.focus === 'function') {
+    restoreEl.focus();
+  }
+  flushPendingRemote();
 }
 
 function closeModal() {
@@ -257,9 +490,18 @@ function closeModal() {
   modalContent.classList.remove('modal-calendar');
   modalBackdrop.hidden = true;
   modalContent.innerHTML = '';
+  const restoreEl = lastFocusedEl;
+  lastFocusedEl = null;
+  if (restoreEl && restoreEl.isConnected && typeof restoreEl.focus === 'function') {
+    restoreEl.focus();
+  }
+  flushPendingRemote();
 }
 
 function openCalendarModal(presetDate = null) {
+  if (modalBackdrop.hidden) {
+    lastFocusedEl = document.activeElement;
+  }
   if (presetDate) {
     const d = new Date(`${presetDate}T00:00:00`);
     if (!Number.isNaN(d.getTime())) {
@@ -271,9 +513,15 @@ function openCalendarModal(presetDate = null) {
   appState.calendar.open = true;
   modalBackdrop.hidden = false;
   renderCalendarModal(modalContent, store.getState(), appState.calendar, ctx);
+  if (!modalContent.contains(document.activeElement)) {
+    focusFirst(modalContent);
+  }
 }
 
 function showModal(title, bodyHtml, onBind, submitLabel = 'Save') {
+  if (modalBackdrop.hidden) {
+    lastFocusedEl = document.activeElement;
+  }
   appState.calendar.open = false;
   modalContent.classList.remove('modal-calendar');
   modalContent.innerHTML = `
@@ -293,6 +541,34 @@ function showModal(title, bodyHtml, onBind, submitLabel = 'Save') {
   modalContent.querySelector('#modal-close').addEventListener('click', closeModal);
   modalContent.querySelector('#modal-cancel').addEventListener('click', closeModal);
   onBind(modalContent.querySelector('#modal-form'));
+  if (!modalContent.contains(document.activeElement)) {
+    focusFirst(modalContent);
+  }
+}
+
+function showInfoModal(title, bodyHtml, onBind) {
+  if (modalBackdrop.hidden) {
+    lastFocusedEl = document.activeElement;
+  }
+  appState.calendar.open = false;
+  modalContent.classList.remove('modal-calendar');
+  modalContent.innerHTML = `
+    <div class="modal-header">
+      <h2 id="modal-title" style="font-size:17px;">${esc(title)}</h2>
+      <button type="button" class="icon-btn" id="modal-close" aria-label="Close modal">&times;</button>
+    </div>
+    <div class="modal-body">${bodyHtml}</div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="modal-cancel">Close</button>
+    </div>
+  `;
+  modalBackdrop.hidden = false;
+  modalContent.querySelector('#modal-close').addEventListener('click', closeModal);
+  modalContent.querySelector('#modal-cancel').addEventListener('click', closeModal);
+  if (onBind) onBind(modalContent);
+  if (!modalContent.contains(document.activeElement)) {
+    focusFirst(modalContent);
+  }
 }
 
 function openNewTaskModal(presetDate = null) {
@@ -541,42 +817,181 @@ function openAttendanceModal() {
   );
 }
 
-function downloadISTRemindersICS() {
-  const today = todayISO().replace(/-/g, '');
-  const events = DAILY_CHECKPOINTS.map((cp) => {
-    const [hh, mm] = cp.time.split(':');
-    const start = `${today}T${hh}${mm}00`;
-    const endMin = Number(mm) + 15;
-    const endH = String(Number(hh) + Math.floor(endMin / 60)).padStart(2, '0');
-    const endM = String(endMin % 60).padStart(2, '0');
-    const end = `${today}T${endH}${endM}00`;
-    return [
-      'BEGIN:VEVENT',
-      `UID:${cp.id}-turtil@pm-task-hub`,
-      `DTSTART;TZID=Asia/Kolkata:${start}`,
-      `DTEND;TZID=Asia/Kolkata:${end}`,
-      'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA',
-      `SUMMARY:Turtil ${cp.label} — ${cp.phase}`,
-      `DESCRIPTION:${cp.title.replace(/,/g, '\\,')} — https://yalamudivyas.github.io/pm-task-hub/`,
-      'BEGIN:VALARM',
-      'TRIGGER:-PT5M',
-      'ACTION:DISPLAY',
-      `DESCRIPTION:Turtil ${cp.label} Check-in`,
-      'END:VALARM',
-      'END:VEVENT',
-    ].join('\r\n');
+function openNewReleaseModal() {
+  const state = store.getState();
+  showModal(
+    'Log Release / Deployment',
+    `<div class="drawer-fields">
+      <div class="field"><label for="rl-prod">Product</label><select id="rl-prod">${PRODUCTS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
+      <div class="field"><label for="rl-ver">Version / Tag</label><input id="rl-ver" required placeholder="e.g. v2.4.1" /></div>
+      <div class="field"><label for="rl-env">Environment</label><select id="rl-env">${RELEASE_ENVS.map((env) => `<option value="${esc(env)}" ${env === 'Staging' ? 'selected' : ''}>${esc(env)}</option>`).join('')}</select></div>
+      <div class="field"><label for="rl-state">State</label><select id="rl-state">${RELEASE_STATES.map((st) => `<option value="${esc(st)}" ${st === 'Merged' ? 'selected' : ''}>${esc(st)}</option>`).join('')}</select></div>
+      <div class="field"><label for="rl-closed">Issues Closed</label><input id="rl-closed" placeholder="e.g. TRT-101, TRT-102" /></div>
+      <div class="field"><label for="rl-verby">Verified By</label><select id="rl-verby">${state.members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="rl-date">Release Date</label><input id="rl-date" type="date" value="${todayISO()}" /></div>
+      <div class="field field-full"><label for="rl-notes">Notes</label><textarea id="rl-notes" placeholder="QA summary, rollout caveats, or rollback notes…"></textarea></div>
+    </div>`,
+    (form) => {
+      form.querySelector('#rl-ver').focus();
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const rel = store.addRelease({
+          product: form.querySelector('#rl-prod').value,
+          version: form.querySelector('#rl-ver').value,
+          environment: form.querySelector('#rl-env').value,
+          state: form.querySelector('#rl-state').value,
+          issuesClosed: form.querySelector('#rl-closed').value,
+          verifiedBy: form.querySelector('#rl-verby').value,
+          releasedAt: form.querySelector('#rl-date').value,
+          notes: form.querySelector('#rl-notes').value,
+        });
+        closeModal();
+        showToast(`Logged release ${rel.id} (${rel.version})`);
+      });
+    },
+    'Log Release'
+  );
+}
+
+function openRecurringModal() {
+  const renderContent = () => {
+    const state = store.getState();
+    const list = Array.isArray(state.recurringTasks) ? state.recurringTasks : [];
+    const listHtml =
+      list.length === 0
+        ? `<div class="empty-state" style="padding:18px 12px;"><strong>No recurring templates yet</strong>Add a daily, weekday, weekly, or monthly routine below.</div>`
+        : `<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px;">
+            ${list
+              .map(
+                (tpl) => `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,rgba(15,23,42,0.02));flex-wrap:wrap;">
+                  <div style="min-width:0;flex:1;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <strong style="font-size:13px;">${esc(tpl.title)}</strong>
+                      <span class="pill-stream">${esc(tpl.product || 'Expertz Web')}</span>
+                      <span class="pill pill-${tpl.priority === 'P0' ? 'p0' : 'p1'}" style="font-size:10px;">${esc(tpl.priority || 'P2')}</span>
+                    </div>
+                    <div style="font-size:11.5px;color:var(--ink-muted);margin-top:3px;">
+                      ${esc(tpl.frequency || 'weekdays')}${tpl.dueTime ? ` · ${esc(tpl.dueTime)} IST` : ''} · ${esc(tpl.category || 'QA & Bugs')}${tpl.lastGeneratedDate ? ` · Last run: ${esc(tpl.lastGeneratedDate)}` : ''}
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <label class="checkbox-row" style="margin:0;font-size:12px;">
+                      <input type="checkbox" data-rec-toggle="${esc(tpl.id)}" ${tpl.enabled !== false ? 'checked' : ''} />
+                      Enabled
+                    </label>
+                    <button type="button" class="btn btn-ghost btn-sm" data-rec-del="${esc(tpl.id)}" style="color:var(--ink-muted);padding:0 6px;" title="Delete template">&times;</button>
+                  </div>
+                </div>
+              `
+              )
+              .join('')}
+          </div>`;
+
+    const bodyHtml = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+        <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);">Auto-generates routine tasks idempotently for IST today.</p>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-rec-run-now">Run due now</button>
+      </div>
+      ${listHtml}
+      <form id="rec-add-form" style="border-top:1px solid var(--border);padding-top:14px;">
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:8px;">Add recurring template</div>
+        <div class="drawer-fields">
+          <div class="field field-full"><label for="rec-title">Title</label><input id="rec-title" required placeholder="e.g. Morning P0 queue audit" /></div>
+          <div class="field"><label for="rec-freq">Frequency</label><select id="rec-freq"><option value="weekdays">Weekdays (Mon–Sat)</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div>
+          <div class="field"><label for="rec-time">Due Time (IST)</label><input id="rec-time" type="time" value="10:00" /></div>
+          <div class="field"><label for="rec-prod">Product</label><select id="rec-prod">${PRODUCTS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
+          <div class="field"><label for="rec-cat">Category</label><select id="rec-cat">${TASK_CATEGORIES.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div>
+          <div class="field"><label for="rec-prio">Priority</label><select id="rec-prio"><option value="P0">P0</option><option value="P1">P1</option><option value="P2" selected>P2</option></select></div>
+        </div>
+        <div style="margin-top:10px;display:flex;justify-content:flex-end;">
+          <button type="submit" class="btn btn-primary btn-sm">+ Add Template</button>
+        </div>
+      </form>
+    `;
+
+    showInfoModal('Recurring Tasks', bodyHtml, (root) => {
+      root.querySelector('#btn-rec-run-now')?.addEventListener('click', () => {
+        const count = store.runRecurringGenerator();
+        showToast(count > 0 ? `Generated ${count} due recurring task${count === 1 ? '' : 's'}` : 'All due recurring tasks already generated today');
+        renderContent();
+      });
+      root.querySelectorAll('[data-rec-toggle]').forEach((chk) => {
+        chk.addEventListener('change', () => {
+          store.updateRecurringTask(chk.dataset.recToggle, { enabled: chk.checked });
+          showToast(chk.checked ? 'Recurring template enabled' : 'Recurring template paused');
+        });
+      });
+      root.querySelectorAll('[data-rec-del]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          store.deleteRecurringTask(btn.dataset.recDel);
+          showUndoToast(`Deleted recurring template ${btn.dataset.recDel}`);
+          renderContent();
+        });
+      });
+      root.querySelector('#rec-add-form')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const title = root.querySelector('#rec-title').value.trim();
+        if (!title) return;
+        const tpl = store.addRecurringTask({
+          title,
+          frequency: root.querySelector('#rec-freq').value,
+          dueTime: root.querySelector('#rec-time').value,
+          product: root.querySelector('#rec-prod').value,
+          category: root.querySelector('#rec-cat').value,
+          priority: root.querySelector('#rec-prio').value,
+        });
+        showToast(`Added recurring template ${tpl.id}`);
+        renderContent();
+      });
+    });
+  };
+  renderContent();
+}
+
+function openReportArchiveModal() {
+  const archive = Array.isArray(store.getState().reportArchive) ? store.getState().reportArchive : [];
+  const bodyHtml =
+    archive.length === 0
+      ? `<div class="empty-state"><strong>No archived reports yet</strong>Use <em>Close the Day</em> on the Dashboard to snapshot schools and archive your daily Report to Sathwik.</div>`
+      : `<div style="display:flex;flex-direction:column;gap:10px;">
+          ${archive
+            .map((entry, idx) => {
+              const dt = entry.createdAt ? `${entry.date} · ${formatISTTime(entry.createdAt)} IST` : entry.date || '';
+              const p0Count = Array.isArray(entry.coveredP0Ids) ? entry.coveredP0Ids.length : 0;
+              return `
+                <div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--surface-2,rgba(15,23,42,0.02));">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <strong style="font-size:13px;">${esc(dt)}</strong>
+                      <span class="pill-stream">${p0Count} open P0${p0Count === 1 ? '' : 's'}</span>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" data-copy-archive="${idx}">Copy</button>
+                  </div>
+                  <details style="margin-top:8px;">
+                    <summary style="cursor:pointer;font-size:12px;color:var(--accent-strong,#0F5C6E);font-weight:600;">View report text</summary>
+                    <pre style="margin:8px 0 0;padding:10px;border-radius:8px;background:var(--bg,#f8fafc);border:1px solid var(--border);font-family:var(--font-mono);font-size:11.5px;white-space:pre-wrap;word-break:break-word;max-height:280px;overflow:auto;">${esc(entry.text || '')}</pre>
+                  </details>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>`;
+
+  showInfoModal('Daily Report Archive', bodyHtml, (root) => {
+    root.querySelectorAll('[data-copy-archive]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const entry = archive[Number(btn.dataset.copyArchive)];
+        if (!entry) return;
+        const ok = await copyText(entry.text || '');
+        showToast(ok ? `Copied report from ${entry.date}` : 'Clipboard unavailable');
+      });
+    });
   });
+}
 
-  const ics = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//Turtil Ops Hub//Vyas Y//EN',
-    'CALSCALE:GREGORIAN',
-    'X-WR-TIMEZONE:Asia/Kolkata',
-    ...events,
-    'END:VCALENDAR',
-  ].join('\r\n');
-
+function downloadISTRemindersICS() {
+  const ics = buildISTRemindersICS(new Date());
   downloadFile('turtil-daily-checkpoints-ist.ics', ics, 'text/calendar;charset=utf-8');
   showToast('Downloaded .ics with 9:30, 11:30, 1:30, 4:00 & 6:00 IST reminders');
 }
@@ -593,6 +1008,8 @@ const ctx = {
   set taskDueOnly(v) { appState.taskDueOnly = Boolean(v); },
   get showCompletedTasks() { return appState.showCompletedTasks; },
   set showCompletedTasks(v) { appState.showCompletedTasks = v; },
+  get excludeContactsCsv() { return appState.excludeContactsCsv; },
+  set excludeContactsCsv(v) { appState.excludeContactsCsv = Boolean(v); },
   get attendanceMonth() { return appState.attendanceMonth; },
   set attendanceMonth(v) { appState.attendanceMonth = v; },
   get depsTeamTab() { return appState.depsTeamTab; },
@@ -620,6 +1037,9 @@ const ctx = {
   openNewReqModal,
   openNewSalesModal,
   openNewSchoolModal,
+  openNewReleaseModal,
+  openRecurringModal,
+  openReportArchiveModal,
   openAddMemberModal,
   openCalendarModal,
   closeCalendar: closeModal,
@@ -660,7 +1080,9 @@ const ctx = {
     const t = store.toggleTaskStatus(id);
     if (t) showToast(`${t.id} marked ${t.status}`);
   },
-  updateTask(id, patch) { store.updateTask(id, patch); },
+  updateTask(id, patch, opts) { return store.updateTask(id, patch, opts); },
+  addTaskLink(taskId, label, url) { return store.addTaskLink(taskId, label, url); },
+  removeTaskLink(taskId, idx) { return store.removeTaskLink(taskId, idx); },
   deleteTask(id) {
     if (store.deleteTask(id)) {
       closeDrawer();
@@ -690,7 +1112,7 @@ const ctx = {
   toggleReqStatus(id) {
     const r = store.getState().requirements.find((x) => x.id === id);
     if (!r) return;
-    const next = r.status === 'Done' ? 'Not Done' : 'Done';
+    const next = isDone(r) ? 'Not Done' : 'Done';
     store.updateRequirement(id, { status: next });
     showToast(`${id} marked ${next}`);
   },
@@ -699,6 +1121,7 @@ const ctx = {
     if (!r) return;
     store.updateRequirement(id, { [field]: !r[field] });
   },
+  updateReqField(id, patch, opts) { return store.updateRequirement(id, patch, opts); },
   updateReqPriority(id, value) {
     store.updateRequirement(id, { priorityStatus: value.trim() || 'Pending' });
     showToast(`Updated priority for ${id}`);
@@ -720,7 +1143,7 @@ const ctx = {
   toggleSalesStatus(id) {
     const s = store.getState().salesItems.find((x) => x.id === id);
     if (!s) return;
-    store.updateSalesItem(id, { status: s.status === 'Done' ? 'Not Done' : 'Done' });
+    store.updateSalesItem(id, { status: isDone(s) ? 'Not Done' : 'Done' });
   },
   promoteSalesToP0(id) {
     const task = store.promoteSalesToP0(id);
@@ -731,7 +1154,7 @@ const ctx = {
     showUndoToast(`Deleted ${id}`);
   },
 
-  updateSchool(id, patch) { store.updateSchool(id, patch); },
+  updateSchool(id, patch, opts) { return store.updateSchool(id, patch, opts); },
   markSchoolCheckedToday(id) {
     store.markSchoolCheckedToday(id);
     showToast(`Marked ${id} checked today`);
@@ -746,7 +1169,7 @@ const ctx = {
   toggleSchoolStatus(id) {
     const s = store.getState().schools.find((x) => x.id === id);
     if (!s) return;
-    const next = s.status === 'Done' ? 'Not Done' : 'Done';
+    const next = isDone(s) ? 'Not Done' : 'Done';
     store.updateSchool(id, { status: next });
     showToast(`${s.schoolName} marked ${next}`);
   },
@@ -761,21 +1184,92 @@ const ctx = {
     showToast(ok ? 'Copied @Shreya @Koushik @Venu Teams follow-up' : 'Clipboard unavailable');
   },
 
-  updateMember(id, patch) {
-    store.updateMember(id, patch);
-    showToast('Updated team member');
+  updateRelease(id, patch, opts) { return store.updateRelease(id, patch, opts); },
+  deleteRelease(id) {
+    store.deleteRelease(id);
+    showUndoToast(`Deleted ${id}`);
+  },
+
+  updateMember(id, patch, opts) {
+    const updated = store.updateMember(id, patch, opts);
+    if (!opts?.silent) showToast('Updated team member');
+    return updated;
   },
 
   async copyP0Escalation(taskId) {
     const state = store.getState();
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
-    const ok = await copyText(buildP0EscalationText(task, state.members, Date.now()));
+    const timerOpts = { officeHoursOnly: Boolean(state.settings?.officeHoursSla) };
+    const ok = await copyText(buildP0EscalationText(task, state.members, Date.now(), timerOpts));
+    if (ok && task.priority === 'P0') {
+      store.updateTask(taskId, {
+        reportedToSathwik: true,
+        reportedToSathwikAt: new Date().toISOString(),
+      });
+    }
     showToast(ok ? `Copied Report to Sathwik for ${taskId}` : 'Clipboard unavailable');
   },
   async copySathwikReport() {
     const ok = await copyText(buildSathwikDailyReport(store.getState(), new Date()));
     showToast(ok ? 'Copied full daily Report to Sathwik' : 'Clipboard unavailable');
+  },
+  async closeTheDay() {
+    store.snapshotAllSchoolsToday();
+    const text = buildSathwikDailyReport(store.getState(), new Date());
+    store.archiveReport(text);
+    const ok = await copyText(text);
+    showToast(
+      ok
+        ? 'Day closed — snapshotted schools, archived & copied Report to Sathwik'
+        : 'Day closed & archived report (clipboard unavailable)'
+    );
+  },
+  async copyWaitingOnNudge(waitingOnId) {
+    const groups = buildWaitingOnGroups(store.getState(), new Date());
+    const group = groups.find((g) => g.waitingOnId === waitingOnId);
+    if (!group) return;
+    const lines = [
+      `Hi @${group.waitingOnName} — quick follow-up on open items waiting for your input:`,
+      ...group.entries.map((entry, idx) => {
+        const title = entry.item.title || entry.item.id;
+        return `${idx + 1}. **${entry.item.id}: ${title}** (waiting ${entry.chase.daysWaiting}d, asked ${entry.chase.askedAt})`;
+      }),
+      `Could you please share an update or ETA?`,
+    ];
+    const ok = await copyText(lines.join('\n'));
+    showToast(ok ? `Copied follow-up nudge for ${group.waitingOnName}` : 'Clipboard unavailable');
+  },
+  toggleOfficeHoursSla(enabled) {
+    store.updateSettings({ officeHoursSla: Boolean(enabled) });
+    showToast(
+      enabled
+        ? 'P0 SLA now pauses outside 10:00 AM–7:30 PM IST (Mon–Sat)'
+        : 'P0 SLA set to 24x7 clock'
+    );
+  },
+  async toggleBrowserNotifications(enabled) {
+    if (enabled) {
+      if (typeof Notification === 'undefined') {
+        store.updateSettings({ browserNotifications: false });
+        showToast('Browser notifications are not supported here');
+        return;
+      }
+      if (Notification.permission === 'default') {
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') {
+          store.updateSettings({ browserNotifications: false });
+          showToast('Notification permission denied');
+          return;
+        }
+      } else if (Notification.permission === 'denied') {
+        store.updateSettings({ browserNotifications: false });
+        showToast('Notifications blocked in browser settings');
+        return;
+      }
+    }
+    store.updateSettings({ browserNotifications: Boolean(enabled) });
+    showToast(enabled ? 'Browser checkpoint & P0 SLA alerts enabled' : 'Browser notifications disabled');
   },
   async copyTeamsTag(reqId) {
     const r = store.getState().requirements.find((x) => x.id === reqId);
@@ -798,8 +1292,8 @@ const ctx = {
     store.upsertAttendance(ist.dateKey, { checkOut: ist.hhmm });
     showToast(`Checked out at ${ist.label} IST`);
   },
-  updateAttendance(dateStr, patch) {
-    store.upsertAttendance(dateStr, patch);
+  updateAttendance(dateStr, patch, opts) {
+    return store.upsertAttendance(dateStr, patch, opts);
   },
   deleteAttendance(dateStr) {
     store.deleteAttendance(dateStr);
@@ -820,6 +1314,7 @@ function render() {
   else if (appState.view === 'requirements') renderRequirementsView(viewRoot, state, ctx);
   else if (appState.view === 'sales') renderSalesView(viewRoot, state, ctx);
   else if (appState.view === 'usage') renderUsageView(viewRoot, state, ctx);
+  else if (appState.view === 'releases') renderReleasesView(viewRoot, state, ctx);
   else if (appState.view === 'attendance') renderAttendanceView(viewRoot, state, ctx);
   else if (appState.view === 'map') renderDepsAndTeam(viewRoot, state, ctx);
 
@@ -848,9 +1343,22 @@ drawerBackdrop.addEventListener('click', closeDrawer);
 modalBackdrop.addEventListener('click', (e) => {
   if (e.target === modalBackdrop) closeModal();
 });
-searchInput.addEventListener('input', (e) => {
-  appState.search = e.target.value;
+
+function handleSearchInput(value, sourceEl) {
+  appState.search = value;
+  if (sourceEl !== searchInput && searchInput) searchInput.value = value;
+  if (mobileSearchInput && sourceEl !== mobileSearchInput) mobileSearchInput.value = value;
   render();
+}
+searchInput.addEventListener('input', (e) => handleSearchInput(e.target.value, searchInput));
+if (mobileSearchInput) {
+  mobileSearchInput.addEventListener('input', (e) => handleSearchInput(e.target.value, mobileSearchInput));
+}
+
+viewRoot.addEventListener('focusout', () => {
+  if (pendingRemoteState) {
+    setTimeout(flushPendingRemote, 150);
+  }
 });
 
 document.getElementById('btn-new-task').addEventListener('click', () => openNewTaskModal());
@@ -858,10 +1366,7 @@ document.getElementById('btn-open-calendar').addEventListener('click', () => ope
 document.getElementById('btn-report-sathwik').addEventListener('click', () => ctx.copySathwikReport());
 document.getElementById('btn-download-ics').addEventListener('click', downloadISTRemindersICS);
 
-document.getElementById('btn-export-json').addEventListener('click', () => {
-  downloadFile(`turtil-ops-hub-${todayISO()}.json`, store.exportJSON(), 'application/json');
-  showToast('Exported workspace JSON backup');
-});
+document.getElementById('btn-export-json').addEventListener('click', downloadWorkspaceBackup);
 const importInput = document.getElementById('import-file-input');
 document.getElementById('btn-import-json').addEventListener('click', () => {
   importInput.value = '';
@@ -885,6 +1390,29 @@ document.getElementById('btn-reset-demo').addEventListener('click', () => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') {
+    const trapRoot = !modalBackdrop.hidden ? modalContent : appState.drawerTaskId ? drawerEl : null;
+    if (trapRoot) {
+      const focusable = getFocusableElements(trapRoot);
+      if (focusable.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !trapRoot.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !trapRoot.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+  }
+
   const tag = document.activeElement?.tagName;
   const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   if (e.key === 'Escape') {
@@ -894,7 +1422,18 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === '/') { e.preventDefault(); searchInput.focus(); }
+  if (e.key === '/') {
+    e.preventDefault();
+    if (searchInput.offsetParent === null && mobileSearchInput) {
+      if (!sidebar.classList.contains('is-open')) {
+        sidebar.classList.add('is-open');
+        sidebarBackdrop.hidden = false;
+      }
+      mobileSearchInput.focus();
+    } else {
+      searchInput.focus();
+    }
+  }
   else if (e.key.toLowerCase() === 'n') { e.preventDefault(); openNewTaskModal(); }
   else if (e.key.toLowerCase() === 'c') { e.preventDefault(); openCalendarModal(); }
   else if (e.key.toLowerCase() === 's') { e.preventDefault(); ctx.copySathwikReport(); }
@@ -905,44 +1444,59 @@ const cloudText = document.getElementById('cloud-status-text');
 const cloudBtn = document.getElementById('btn-cloud-auth');
 const cloudErr = document.getElementById('cloud-error-msg');
 
-function updateCloudUI({ status, message, email }) {
+function updateCloudUI(meta) {
+  const { status, message, email, dirty, rev } = meta || {};
+  cloudMeta = {
+    status: status || 'signed_out',
+    message: message || '',
+    email: email || '',
+    dirty: Boolean(dirty),
+    rev: Number(rev) || 0,
+  };
   cloudDot.className = 'dot-live';
-  if (status === 'signed_out') {
+  if (cloudMeta.status === 'signed_out') {
     cloudDot.classList.add('dot-local');
     cloudText.textContent = 'Local only — sign in to sync';
     cloudBtn.textContent = 'Sign in with Google';
     cloudBtn.disabled = false;
-  } else if (status === 'connecting') {
+  } else if (cloudMeta.status === 'connecting') {
     cloudDot.classList.add('dot-syncing');
     cloudText.textContent = 'Connecting to Firebase…';
     cloudBtn.textContent = 'Connecting…';
     cloudBtn.disabled = true;
-  } else if (status === 'syncing') {
+  } else if (cloudMeta.status === 'syncing') {
     cloudDot.classList.add('dot-syncing');
     cloudText.textContent = 'Saving to cloud…';
     cloudBtn.textContent = 'Sign out';
     cloudBtn.disabled = false;
-  } else if (status === 'synced') {
+  } else if (cloudMeta.status === 'synced') {
     cloudDot.classList.add('dot-synced');
-    const shortEmail = email ? email.split('@')[0] : 'Synced';
+    const shortEmail = cloudMeta.email ? cloudMeta.email.split('@')[0] : 'Synced';
     cloudText.textContent = `Synced · ${shortEmail}`;
-    cloudText.title = email || 'Synced with Firestore';
+    cloudText.title = cloudMeta.email || 'Synced with Firestore';
     cloudBtn.textContent = 'Sign out';
+    cloudBtn.disabled = false;
+  } else if (cloudMeta.status === 'conflict') {
+    cloudDot.classList.add('dot-error');
+    cloudText.textContent = 'Sync conflict — action needed';
+    cloudBtn.textContent = cloudMeta.email ? 'Sign out' : 'Retry Sign In';
     cloudBtn.disabled = false;
   } else {
     cloudDot.classList.add('dot-error');
-    cloudText.textContent = email ? `Sync paused (${email.split('@')[0]})` : 'Sync error';
-    cloudBtn.textContent = email ? 'Sign out' : 'Retry Sign In';
+    cloudText.textContent = cloudMeta.email ? `Sync paused (${cloudMeta.email.split('@')[0]})` : 'Sync error';
+    cloudBtn.textContent = cloudMeta.email ? 'Sign out' : 'Retry Sign In';
     cloudBtn.disabled = false;
   }
 
-  if (message) {
-    cloudErr.textContent = message;
+  if (cloudMeta.message) {
+    cloudErr.textContent = cloudMeta.message;
     cloudErr.hidden = false;
   } else {
     cloudErr.hidden = true;
     cloudErr.textContent = '';
   }
+
+  renderSyncBanner();
 }
 
 cloudBtn.addEventListener('click', () => {
@@ -955,9 +1509,20 @@ store.onLocalChange((nextState) => cloud.scheduleSave(nextState));
 
 cloud.init({
   onStatus: updateCloudUI,
-  onRemoteState: (remoteState) => store.applyRemoteState(remoteState),
+  onRemoteState: (remoteState, meta) => {
+    if (!meta?.initial && isUserEditing()) {
+      pendingRemoteState = remoteState;
+      renderSyncBanner();
+      showToast('Updated from another device — will apply when you finish editing');
+    } else {
+      pendingRemoteState = null;
+      store.applyRemoteState(remoteState);
+      renderSyncBanner();
+    }
+  },
   getLocalState: () => store.getState(),
 });
 
+store.runRecurringGenerator();
 render();
 setInterval(updateLiveTimers, 1000);
