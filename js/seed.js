@@ -504,6 +504,12 @@ export function createTurtilSeedState() {
         notes: 'Holding prod push until bulk CSV parser P0 is verified.',
       },
     ],
+    driRotation: {
+      order: ['Aditya', 'Surekha', 'Varun', 'Anil', 'Irfan', 'Lokesh'],
+      anchorMonday: '2026-12-28',
+      overrideName: '',
+      overrideWeek: '',
+    },
     settings: {
       officeHoursSla: false,
       browserNotifications: false,

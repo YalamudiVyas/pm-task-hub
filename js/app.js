@@ -22,17 +22,18 @@ import {
   buildSchoolFollowupMessage,
   buildWaitingOnGroups,
   buildISTRemindersICS,
+  getCurrentDRI,
+  buildDRIReportText,
   addDaysISO,
   todayISO,
 } from './turtil-rules.js';
-import { esc, copyText, downloadFile } from './ui.js';
+import { esc, copyText, downloadFile, formatShortDate } from './ui.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderTurtilTasks } from './views/turtil-tasks.js';
 import { renderRequirementsView } from './views/requirements.js';
 import { renderSalesView } from './views/sales.js';
 import { renderUsageView } from './views/usage.js';
 import { renderReleasesView } from './views/releases.js';
-import { renderAttendanceView } from './views/attendance.js';
 import { renderDepsAndTeam } from './views/deps-team.js';
 import { renderTaskDrawer } from './drawer.js';
 import { renderCalendarModal } from './calendar.js';
@@ -62,10 +63,6 @@ const VIEW_META = {
     title: 'Releases & Deployments',
     subtitle: 'Sheet 6 — Dev, Staging & Prod versions, closed issues & QA verification',
   },
-  attendance: {
-    title: 'Attendance Log',
-    subtitle: 'Daily check-in & check-out against 10:00 AM – 7:30 PM IST office hours',
-  },
   map: {
     title: 'Dependencies & Team',
     subtitle: 'Sheet 5 — blocker graph & editable Turtil team ownership',
@@ -81,7 +78,6 @@ const appState = {
   taskDueOnly: false,
   showCompletedTasks: true,
   excludeContactsCsv: false,
-  attendanceMonth: getISTMinutesNow().dateKey.slice(0, 7),
   depsTeamTab: 'map',
   mapFocusId: null,
   drawerTaskId: null,
@@ -395,6 +391,36 @@ function updateLiveTimers() {
   }
 }
 
+function renderDriBanner(state) {
+  const el = document.getElementById('dri-banner');
+  if (!el) return;
+  const dri = getCurrentDRI(state.driRotation, new Date());
+  const orderHtml = dri.order
+    .map(
+      (name, idx) =>
+        `<span class="dri-order-pill ${name === dri.current ? 'is-current' : ''}">${esc(name)}</span>${
+          idx < dri.order.length - 1 ? '<span aria-hidden="true">&rarr;</span>' : ''
+        }`
+    )
+    .join('');
+
+  el.innerHTML = `
+    <div class="dri-banner-main">
+      <span class="dri-badge">DRI This Week</span>
+      <span class="dri-current">${esc(dri.current)}${dri.isOverridden ? ' <span style="font-size:11px;font-weight:600;color:var(--warn-fg);">(override)</span>' : ''}</span>
+      <span class="dri-meta">Next: <strong>${esc(dri.next)}</strong> (${esc(formatShortDate(dri.nextMonday))})</span>
+      <span class="dri-order-strip" aria-label="DRI developer rotation order">${orderHtml}</span>
+    </div>
+    <div class="dri-banner-actions">
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-dri-sathwik" title="Copy current week's DRI update for Sathwik">Copy DRI for Sathwik</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="btn-manage-dri">Rotation</button>
+    </div>
+  `;
+
+  el.querySelector('#btn-copy-dri-sathwik')?.addEventListener('click', () => ctx.copyDriForSathwik());
+  el.querySelector('#btn-manage-dri')?.addEventListener('click', () => openDriModal());
+}
+
 function updateChrome(state) {
   const nowMs = Date.now();
   const today = todayISO();
@@ -431,6 +457,7 @@ function updateChrome(state) {
     btn.classList.toggle('is-active', btn.dataset.view === appState.view);
   });
 
+  renderDriBanner(state);
   renderSyncBanner();
   renderP0Banner(state);
   const ist = getISTMinutesNow(new Date(nowMs));
@@ -787,33 +814,74 @@ function openAddMemberModal() {
   );
 }
 
-function openAttendanceModal() {
-  const ist = getISTMinutesNow();
+function openDriModal() {
+  const state = store.getState();
+  const dri = getCurrentDRI(state.driRotation, new Date());
+  const scheduleHtml = dri.schedule
+    .map(
+      (row) => `
+        <div class="dri-schedule-row ${row.isCurrent ? 'is-current' : ''}">
+          <div>
+            <strong>${esc(row.name)}</strong>
+            ${row.isCurrent ? '<span class="pill pill-p2" style="margin-left:6px;">This Week</span>' : ''}
+            ${row.isOverridden ? `<span style="font-size:11px;color:var(--warn-fg);margin-left:6px;">(normal: ${esc(row.rotatedName)})</span>` : ''}
+          </div>
+          <span class="due-tag">Week of ${esc(row.weekMonday)}</span>
+        </div>
+      `
+    )
+    .join('');
+
   showModal(
-    'Log Attendance Day',
-    `<div class="drawer-fields">
-      <div class="field"><label for="at-date">Date</label><input id="at-date" type="date" required value="${ist.dateKey}" /></div>
-      <div class="field"><label for="at-mode">Mode</label><select id="at-mode"><option value="Office">Office</option><option value="WFH">WFH</option><option value="Leave">Leave / Off</option></select></div>
-      <div class="field"><label for="at-in">Check-In Time</label><input id="at-in" type="time" value="10:00" /></div>
-      <div class="field"><label for="at-out">Check-Out Time</label><input id="at-out" type="time" value="19:30" /></div>
-      <div class="field field-full"><label for="at-notes">Notes</label><input id="at-notes" placeholder="e.g. Client visit, half day…" /></div>
+    'DRI Rotation — Directly Responsible Person',
+    `<div style="margin-bottom:14px;">
+      <p style="margin:0 0 8px;font-size:12.5px;color:var(--ink-secondary);">
+        Rotates automatically every Monday (IST). Share the current DRI with Sathwik anytime.
+      </p>
+      ${scheduleHtml}
+    </div>
+    <div class="drawer-fields">
+      <div class="field field-full">
+        <label for="dri-order">Rotation Order (comma-separated developers)</label>
+        <input id="dri-order" type="text" required value="${esc(dri.order.join(', '))}" />
+      </div>
+      <div class="field">
+        <label for="dri-anchor">Anchor Monday (index 0)</label>
+        <input id="dri-anchor" type="date" required value="${esc(dri.anchorMonday)}" />
+      </div>
+      <div class="field">
+        <label for="dri-override">Override This Week (${esc(dri.weekMonday)})</label>
+        <select id="dri-override">
+          <option value="" ${!dri.isOverridden ? 'selected' : ''}>Use rotation (${esc(dri.rotatedName)})</option>
+          ${dri.order.map((name) => `<option value="${esc(name)}" ${dri.isOverridden && dri.current === name ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+        </select>
+      </div>
     </div>`,
     (form) => {
       form.addEventListener('submit', (e) => {
         e.preventDefault();
-        const date = form.querySelector('#at-date').value;
-        if (!date) return;
-        store.upsertAttendance(date, {
-          mode: form.querySelector('#at-mode').value,
-          checkIn: form.querySelector('#at-in').value,
-          checkOut: form.querySelector('#at-out').value,
-          notes: form.querySelector('#at-notes').value.trim(),
+        const order = form
+          .querySelector('#dri-order')
+          .value.split(/[,→>]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (order.length === 0) {
+          showToast('Add at least one developer name.');
+          return;
+        }
+        const anchorMonday = form.querySelector('#dri-anchor').value || '2026-12-28';
+        const overrideName = form.querySelector('#dri-override').value;
+        store.updateDriRotation({
+          order,
+          anchorMonday,
+          overrideName,
+          overrideWeek: overrideName ? dri.weekMonday : '',
         });
         closeModal();
-        showToast(`Saved attendance for ${date}`);
+        showToast('Updated weekly DRI rotation');
       });
     },
-    'Save Attendance'
+    'Save Rotation'
   );
 }
 
@@ -1010,8 +1078,6 @@ const ctx = {
   set showCompletedTasks(v) { appState.showCompletedTasks = v; },
   get excludeContactsCsv() { return appState.excludeContactsCsv; },
   set excludeContactsCsv(v) { appState.excludeContactsCsv = Boolean(v); },
-  get attendanceMonth() { return appState.attendanceMonth; },
-  set attendanceMonth(v) { appState.attendanceMonth = v; },
   get depsTeamTab() { return appState.depsTeamTab; },
   set depsTeamTab(v) { appState.depsTeamTab = v; },
   get mapFocusId() { return appState.mapFocusId; },
@@ -1200,7 +1266,10 @@ const ctx = {
     const state = store.getState();
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
-    const timerOpts = { officeHoursOnly: Boolean(state.settings?.officeHoursSla) };
+    const timerOpts = {
+      officeHoursOnly: Boolean(state.settings?.officeHoursSla),
+      driRotation: state.driRotation,
+    };
     const ok = await copyText(buildP0EscalationText(task, state.members, Date.now(), timerOpts));
     if (ok && task.priority === 'P0') {
       store.updateTask(taskId, {
@@ -1281,23 +1350,12 @@ const ctx = {
       showToast('Clipboard unavailable');
     }
   },
-  openAttendanceModal,
-  checkInToday() {
-    const ist = getISTMinutesNow();
-    store.upsertAttendance(ist.dateKey, { checkIn: ist.hhmm });
-    showToast(`Checked in at ${ist.label} IST`);
-  },
-  checkOutToday() {
-    const ist = getISTMinutesNow();
-    store.upsertAttendance(ist.dateKey, { checkOut: ist.hhmm });
-    showToast(`Checked out at ${ist.label} IST`);
-  },
-  updateAttendance(dateStr, patch, opts) {
-    return store.upsertAttendance(dateStr, patch, opts);
-  },
-  deleteAttendance(dateStr) {
-    store.deleteAttendance(dateStr);
-    showUndoToast(`Removed attendance ${dateStr}`);
+  openDriModal,
+  async copyDriForSathwik() {
+    const state = store.getState();
+    const dri = getCurrentDRI(state.driRotation, new Date());
+    const ok = await copyText(buildDRIReportText(state.driRotation, new Date()));
+    showToast(ok ? `Copied DRI (${dri.current}) update for Sathwik` : 'Clipboard unavailable');
   },
   async copyMorningBrief() {
     const ok = await copyText(buildMorningBriefing(store.getState(), new Date()));
@@ -1315,7 +1373,6 @@ function render() {
   else if (appState.view === 'sales') renderSalesView(viewRoot, state, ctx);
   else if (appState.view === 'usage') renderUsageView(viewRoot, state, ctx);
   else if (appState.view === 'releases') renderReleasesView(viewRoot, state, ctx);
-  else if (appState.view === 'attendance') renderAttendanceView(viewRoot, state, ctx);
   else if (appState.view === 'map') renderDepsAndTeam(viewRoot, state, ctx);
 
   if (appState.drawerTaskId) {

@@ -54,6 +54,13 @@ export const DAILY_CHECKPOINTS = [
   { id: 'cp-1800', time: '18:00', label: '6:00 PM', phase: 'Pre-Close (7:30 PM)', title: 'Update per-client school usage across all apps & send Report to Sathwik before 7:30 PM' },
 ];
 
+export const DEFAULT_DRI_ROTATION = {
+  order: ['Aditya', 'Surekha', 'Varun', 'Anil', 'Irfan', 'Lokesh'],
+  anchorMonday: '2026-12-28',
+  overrideName: '',
+  overrideWeek: '',
+};
+
 export const P0_SLA_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const P0_WARN_MS = 90 * 60 * 1000; // 1h 30m (30 min left)
 export const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000; // UTC+5:30
@@ -828,17 +835,105 @@ export function buildSchoolFollowupMessage(schools, todayStr = todayISO()) {
 }
 
 /**
+ * Returns the Monday (YYYY-MM-DD) in IST for the given Date or YYYY-MM-DD string.
+ */
+export function getWeekMondayISO(dateOrStr = new Date()) {
+  const key =
+    typeof dateOrStr === 'string' && dateOrStr.length === 10
+      ? dateOrStr
+      : todayISO(dateOrStr instanceof Date ? dateOrStr : new Date(dateOrStr));
+  const ms = parseDateKeyUTC(key);
+  if (ms === null) return todayISO();
+  const dow = new Date(ms).getUTCDay(); // 0=Sun..6=Sat
+  const offsetFromMon = (dow + 6) % 7; // Mon=0..Sun=6
+  return addDaysISO(key, -offsetFromMon);
+}
+
+/**
+ * Computes this week's DRI (Directly Responsible Person), next week's DRI,
+ * and a 6-week upcoming rotation schedule based on anchorMonday and order.
+ */
+export function getCurrentDRI(driConfig = null, now = new Date()) {
+  const cfg = driConfig || DEFAULT_DRI_ROTATION;
+  const order =
+    Array.isArray(cfg.order) && cfg.order.filter((n) => String(n || '').trim()).length > 0
+      ? cfg.order.map((n) => String(n).trim()).filter(Boolean)
+      : [...DEFAULT_DRI_ROTATION.order];
+  const anchorMonday =
+    typeof cfg.anchorMonday === 'string' && cfg.anchorMonday.length === 10
+      ? getWeekMondayISO(cfg.anchorMonday)
+      : DEFAULT_DRI_ROTATION.anchorMonday;
+
+  const weekMonday = getWeekMondayISO(now);
+  const anchorMs = parseDateKeyUTC(anchorMonday) ?? parseDateKeyUTC(weekMonday);
+  const currentMs = parseDateKeyUTC(weekMonday) ?? anchorMs;
+  const weeksDelta = Math.round((currentMs - anchorMs) / (7 * 86400000));
+  const len = order.length;
+  const index = ((weeksDelta % len) + len) % len;
+  const nextIndex = (index + 1) % len;
+  const rotatedName = order[index];
+  const next = order[nextIndex];
+  const overrideName = String(cfg.overrideName || '').trim();
+  const isOverridden = Boolean(overrideName && cfg.overrideWeek === weekMonday);
+  const current = isOverridden ? overrideName : rotatedName;
+  const nextMonday = addDaysISO(weekMonday, 7);
+
+  const schedule = [];
+  for (let i = 0; i < len; i++) {
+    const idx = (index + i) % len;
+    const wk = addDaysISO(weekMonday, i * 7);
+    schedule.push({
+      weekMonday: wk,
+      name: i === 0 && isOverridden ? overrideName : order[idx],
+      rotatedName: order[idx],
+      isCurrent: i === 0,
+      isOverridden: i === 0 && isOverridden,
+    });
+  }
+
+  return {
+    current,
+    next,
+    rotatedName,
+    isOverridden,
+    index,
+    weekMonday,
+    nextMonday,
+    anchorMonday,
+    order,
+    schedule,
+  };
+}
+
+/**
+ * Generates a ready-to-send DRI update message for Sathwik.
+ */
+export function buildDRIReportText(driConfig = null, now = new Date()) {
+  const dri = getCurrentDRI(driConfig, now);
+  const orderText = `${dri.order.join(' → ')} → (${dri.order[0]})`;
+  const lines = [
+    `*DRI Update for Sathwik*`,
+    `This week's DRI (week of ${dri.weekMonday}): *${dri.current}*${dri.isOverridden ? ` (overridden; normal rotation: ${dri.rotatedName})` : ''}`,
+    `Next week's DRI (week of ${dri.nextMonday}): ${dri.next}`,
+    `Developer rotation order: ${orderText}`,
+  ];
+  return lines.join('\n');
+}
+
+/**
  * Generates the one-click "Report to Sathwik" escalation text for a single P0 or blocker task.
  */
 export function buildP0EscalationText(task, members = [], now = Date.now(), options = {}) {
   const owner = members.find((m) => m.id === task.ownerId)?.name || 'Unassigned';
   const timer = getP0TimerState(task, now, options);
+  const dri = options.driRotation ? getCurrentDRI(options.driRotation, new Date(now)) : null;
   const lines = [
     `*P0 Update for Sathwik — ${task.id}*`,
     `Issue: ${task.title}`,
     `Product: ${task.product} (${task.usp || 'General'}) | Category: ${task.category}`,
     task.client ? `Client / School: ${task.client}` : null,
     `Owner: ${owner} | Status: ${task.status}`,
+    dri ? `DRI This Week: ${dri.current}` : null,
     timer ? `Timer (2h SLA): ${formatDuration(timer.elapsedMs, true)} elapsed — ${timer.label}` : null,
     task.externalBlocker?.active
       ? `Blocker: Waiting on ${task.externalBlocker.waitingOn} (${task.externalBlocker.reason})`
@@ -889,6 +984,7 @@ export function buildWaitingOnGroups(state, now = new Date()) {
 
 /**
  * Generates the full Daily "Report to Sathwik" message covering:
+ * - Current week's DRI & rotation
  * - Active P0s split into Escalated to Sathwik vs Held in team (FYI)
  * - Sales onboarding blockers (single isSalesBlocker predicate)
  * - Per-client usage across ALL schools, apps & missing USPs
@@ -903,6 +999,7 @@ export function buildSathwikDailyReport(state, now = new Date(), options = {}) {
   const dateStr = todayISO(refDate);
   const byMember = new Map((state.members || []).map((m) => [m.id, m]));
   const timerOpts = { officeHoursOnly: Boolean(options.officeHoursOnly ?? state.settings?.officeHoursSla) };
+  const dri = getCurrentDRI(state.driRotation, refDate);
 
   const openTasks = (state.tasks || []).filter((t) => isOpen(t));
   const inProgressTasks = openTasks.filter((t) => t.status === 'In Progress');
@@ -931,6 +1028,7 @@ export function buildSathwikDailyReport(state, now = new Date(), options = {}) {
   const lines = [
     `*Turtil Daily Ops & Usage Report — ${dateStr}*`,
     `Reported by: Vyas Y (Release, QA & Sales Coordinator)`,
+    `DRI This Week: *${dri.current}* (Next: ${dri.next})`,
     `Overall Tasks: ${doneTasks.length} Done | ${inProgressTasks.length} In Progress | ${notDoneTasks.length} Not Done`,
     `Open P0s: ${openP0s.length} (${escalatedP0s.length} escalated to you, ${breachedP0s.length} >2h) | Sales Blockers: ${activeSalesBlockers.length} | Open Reqs: ${pendingReqs.length}`,
     '',
@@ -1068,10 +1166,12 @@ export function buildMorningBriefing(state, now = new Date()) {
   const needVenu = (state.requirements || []).filter((r) => isOpen(r) && r.onePageDocReady && !r.venuApproved);
   const needTag = (state.requirements || []).filter((r) => isOpen(r) && r.venuApproved && !r.taggedKumarAnanya);
   const salesBlockers = (state.salesItems || []).filter((s) => isSalesBlocker(s));
+  const dri = getCurrentDRI(state.driRotation, now);
 
   return [
     `*Good morning Vyas — 9:30 AM Turtil Check-in (${todayISO(now)})*`,
     `Office hours: ${OFFICE_HOURS.label}`,
+    `- DRI this week: ${dri.current} (Next: ${dri.next})`,
     `- Open P0s to watch (2h SLA): ${openP0s.length}`,
     `- Open tasks: ${openTasks.length} (${inProgressCount} In Progress, ${openTasks.length - inProgressCount} Not Done)`,
     `- Sales onboarding blockers: ${salesBlockers.length}`,

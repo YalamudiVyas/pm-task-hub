@@ -8,13 +8,11 @@ import {
   getTaskFollowUpState,
   getRequirementFlags,
   getSalesBlockerFlags,
-  getAttendanceStats,
   getWeeklyCheckpointStreak,
   buildWaitingOnGroups,
   isSalesBlocker,
   isDone,
   isOpen,
-  formatTime12h,
   todayISO,
 } from '../turtil-rules.js';
 import {
@@ -252,44 +250,6 @@ export function renderDashboard(container, state, ctx) {
       </div>
 
       <div class="stack">
-        ${(() => {
-          const attEntry = (state.attendance || []).find((a) => a.date === ist.dateKey) || {
-            date: ist.dateKey,
-            checkIn: '',
-            checkOut: '',
-            mode: 'Office',
-          };
-          const attSt = getAttendanceStats(attEntry);
-          const pillCls =
-            attSt.status === 'Complete'
-              ? 'pill-att-complete'
-              : attSt.status === 'Checked In'
-              ? 'pill-att-in'
-              : attSt.status === 'Leave'
-              ? 'pill-att-leave'
-              : 'pill-att-none';
-          return `
-            <section class="surface" aria-labelledby="dash-att-title">
-              <div class="surface-header" style="padding:13px 18px;">
-                <div>
-                  <h2 class="surface-title" id="dash-att-title">Today's Attendance</h2>
-                  <p class="surface-sub">${
-                    attEntry.checkIn
-                      ? `In: <strong>${esc(formatTime12h(attEntry.checkIn))}</strong>${attEntry.checkOut ? ` &middot; Out: <strong>${esc(formatTime12h(attEntry.checkOut))}</strong>` : ''} &middot; ${esc(attSt.workedLabel)}`
-                      : 'Office hours: 10:00 AM &ndash; 7:30 PM IST'
-                  }</p>
-                </div>
-                <span class="pill ${pillCls}">${esc(attSt.status)}</span>
-              </div>
-              <div class="surface-body" style="padding:12px 18px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                <button type="button" class="btn btn-primary btn-sm" id="dash-btn-checkin">Check In</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="dash-btn-checkout">Check Out</button>
-                <button type="button" class="btn btn-ghost btn-sm" data-nav="attendance" style="margin-left:auto;">Full Log</button>
-              </div>
-            </section>
-          `;
-        })()}
-
         <section class="surface" aria-labelledby="routine-title">
           <div class="surface-header">
             <div>
@@ -406,8 +366,6 @@ export function renderDashboard(container, state, ctx) {
   });
 
   container.querySelector('#btn-copy-morning')?.addEventListener('click', () => ctx.copyMorningBrief());
-  container.querySelector('#dash-btn-checkin')?.addEventListener('click', () => ctx.checkInToday());
-  container.querySelector('#dash-btn-checkout')?.addEventListener('click', () => ctx.checkOutToday());
   container.querySelector('#btn-close-day')?.addEventListener('click', () => ctx.closeTheDay());
   container.querySelector('#btn-open-report-archive')?.addEventListener('click', () => ctx.openReportArchiveModal());
   container.querySelector('#btn-open-recurring')?.addEventListener('click', () => ctx.openRecurringModal());

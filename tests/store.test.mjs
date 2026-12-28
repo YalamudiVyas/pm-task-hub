@@ -77,6 +77,12 @@ test('normalizeState defaults task/req coordination fields and top-level collect
   assert.ok(Array.isArray(normalized.recurringTasks));
   assert.ok(Array.isArray(normalized.releases));
   assert.deepEqual(normalized.reportArchive, []);
+  assert.deepEqual(normalized.driRotation, {
+    order: ['Aditya', 'Surekha', 'Varun', 'Anil', 'Irfan', 'Lokesh'],
+    anchorMonday: '2026-12-28',
+    overrideName: '',
+    overrideWeek: '',
+  });
   assert.deepEqual(normalized.settings, {
     officeHoursSla: false,
     browserNotifications: false,

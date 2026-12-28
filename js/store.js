@@ -163,6 +163,18 @@ export function normalizeState(raw) {
     reportArchive: trimByDate(Array.isArray(raw.reportArchive) ? raw.reportArchive : [], 'date', LOG_RETENTION_DAYS, istDate),
     recurringTasks: Array.isArray(raw.recurringTasks) ? raw.recurringTasks : seed.recurringTasks,
     releases: Array.isArray(raw.releases) ? raw.releases : seed.releases,
+    driRotation: {
+      order:
+        Array.isArray(raw.driRotation?.order) && raw.driRotation.order.filter((n) => String(n || '').trim()).length > 0
+          ? raw.driRotation.order.map((n) => String(n).trim()).filter(Boolean)
+          : [...seed.driRotation.order],
+      anchorMonday:
+        typeof raw.driRotation?.anchorMonday === 'string' && raw.driRotation.anchorMonday.length === 10
+          ? raw.driRotation.anchorMonday
+          : seed.driRotation.anchorMonday,
+      overrideName: String(raw.driRotation?.overrideName || '').trim(),
+      overrideWeek: String(raw.driRotation?.overrideWeek || '').trim(),
+    },
     settings: {
       officeHoursSla: Boolean(raw.settings?.officeHoursSla),
       browserNotifications: Boolean(raw.settings?.browserNotifications),
@@ -834,6 +846,19 @@ class WorkspaceStore {
     this.captureUndo(`Removed attendance ${dateStr}`);
     this.state.attendance = (this.state.attendance || []).filter((a) => a.date !== dateStr);
     this.emit();
+  }
+
+  /* ---- DRI Rotation (Directly Responsible Person) ---- */
+  updateDriRotation(patch) {
+    const current = this.state.driRotation || {
+      order: ['Aditya', 'Surekha', 'Varun', 'Anil', 'Irfan', 'Lokesh'],
+      anchorMonday: '2026-12-28',
+      overrideName: '',
+      overrideWeek: '',
+    };
+    this.state.driRotation = { ...current, ...patch };
+    this.emit();
+    return this.state.driRotation;
   }
 
   /* ---- Settings & Size Guard ---- */

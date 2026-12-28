@@ -26,9 +26,14 @@ import {
   formatTime12h,
   buildP0EscalationText,
   buildSathwikDailyReport,
+  buildMorningBriefing,
   buildTeamsTagMessage,
   buildSchoolFollowupMessage,
   buildISTRemindersICS,
+  DEFAULT_DRI_ROTATION,
+  getWeekMondayISO,
+  getCurrentDRI,
+  buildDRIReportText,
   toCSV,
 } from '../js/turtil-rules.js';
 
@@ -631,3 +636,56 @@ test('toCSV escapes commas/quotes, neutralizes formula-leading cells, and uses C
   );
   assert.equal(injected, "Formula,Plus,Minus,At\r\n'=SUM(A1:A2),'+1,'-2,'@foo");
 });
+
+test('getCurrentDRI rotates weekly from Aditya (2026-12-28), wraps around, respects week-scoped override, and populates reports', () => {
+  assert.equal(getWeekMondayISO('2026-12-28'), '2026-12-28');
+  assert.equal(getWeekMondayISO('2027-01-03'), '2026-12-28');
+  assert.equal(getWeekMondayISO('2027-01-04'), '2027-01-04');
+
+  const w0 = getCurrentDRI(DEFAULT_DRI_ROTATION, new Date('2026-12-28T06:00:00Z'));
+  assert.equal(w0.current, 'Aditya');
+  assert.equal(w0.next, 'Surekha');
+  assert.equal(w0.schedule.length, 6);
+
+  const w1 = getCurrentDRI(DEFAULT_DRI_ROTATION, new Date('2027-01-04T06:00:00Z'));
+  assert.equal(w1.current, 'Surekha');
+  assert.equal(w1.next, 'Varun');
+
+  const w5 = getCurrentDRI(DEFAULT_DRI_ROTATION, new Date('2027-02-01T06:00:00Z'));
+  assert.equal(w5.current, 'Lokesh');
+  assert.equal(w5.next, 'Aditya');
+
+  // Week 6 wraps back to Aditya
+  const w6 = getCurrentDRI(DEFAULT_DRI_ROTATION, new Date('2027-02-08T06:00:00Z'));
+  assert.equal(w6.current, 'Aditya');
+
+  // Override applies only to its matching week
+  const overridden = { ...DEFAULT_DRI_ROTATION, overrideName: 'Irfan', overrideWeek: '2026-12-28' };
+  assert.equal(getCurrentDRI(overridden, new Date('2026-12-29T06:00:00Z')).current, 'Irfan');
+  assert.equal(getCurrentDRI(overridden, new Date('2026-12-29T06:00:00Z')).isOverridden, true);
+  assert.equal(getCurrentDRI(overridden, new Date('2027-01-04T06:00:00Z')).current, 'Surekha');
+
+  const driText = buildDRIReportText(DEFAULT_DRI_ROTATION, new Date('2026-12-28T06:00:00Z'));
+  assert.match(driText, /\*DRI Update for Sathwik\*/);
+  assert.match(driText, /\*Aditya\*/);
+  assert.match(driText, /Next week's DRI.*Surekha/);
+  assert.match(driText, /Aditya → Surekha → Varun → Anil → Irfan → Lokesh/);
+
+  const brief = buildMorningBriefing({ members: [], tasks: [], requirements: [], salesItems: [], driRotation: DEFAULT_DRI_ROTATION }, new Date('2026-12-28T06:00:00Z'));
+  assert.match(brief, /DRI this week: Aditya \(Next: Surekha\)/);
+
+  const report = buildSathwikDailyReport(
+    { members: [], tasks: [], requirements: [], salesItems: [], schools: [], driRotation: DEFAULT_DRI_ROTATION },
+    new Date('2026-12-28T06:00:00Z')
+  );
+  assert.match(report, /DRI This Week: \*Aditya\* \(Next: Surekha\)/);
+
+  const p0Text = buildP0EscalationText(
+    { id: 'TRT-1', title: 'Crash', product: 'Driverz', category: 'Driverz / Transport', priority: 'P0', status: 'Not Done', reportedAt: '2026-12-28T05:00:00Z' },
+    [],
+    Date.parse('2026-12-28T06:00:00Z'),
+    { driRotation: DEFAULT_DRI_ROTATION }
+  );
+  assert.match(p0Text, /DRI This Week: Aditya/);
+});
+
