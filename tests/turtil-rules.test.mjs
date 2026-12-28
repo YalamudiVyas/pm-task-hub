@@ -666,10 +666,7 @@ test('getCurrentDRI rotates weekly from Aditya (2026-12-28), wraps around, respe
   assert.equal(getCurrentDRI(overridden, new Date('2027-01-04T06:00:00Z')).current, 'Surekha');
 
   const driText = buildDRIReportText(DEFAULT_DRI_ROTATION, new Date('2026-12-28T06:00:00Z'));
-  assert.match(driText, /\*DRI Update for Sathwik\*/);
-  assert.match(driText, /\*Aditya\*/);
-  assert.match(driText, /Next week's DRI.*Surekha/);
-  assert.match(driText, /Aditya → Surekha → Varun → Anil → Irfan → Lokesh/);
+  assert.equal(driText, 'this week DRI is Aditya');
 
   const brief = buildMorningBriefing({ members: [], tasks: [], requirements: [], salesItems: [], driRotation: DEFAULT_DRI_ROTATION }, new Date('2026-12-28T06:00:00Z'));
   assert.match(brief, /DRI this week: Aditya \(Next: Surekha\)/);

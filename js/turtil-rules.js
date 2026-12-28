@@ -906,18 +906,11 @@ export function getCurrentDRI(driConfig = null, now = new Date()) {
 }
 
 /**
- * Generates a ready-to-send DRI update message for Sathwik.
+ * Generates the DRI update message for Sathwik.
  */
 export function buildDRIReportText(driConfig = null, now = new Date()) {
   const dri = getCurrentDRI(driConfig, now);
-  const orderText = `${dri.order.join(' → ')} → (${dri.order[0]})`;
-  const lines = [
-    `*DRI Update for Sathwik*`,
-    `This week's DRI (week of ${dri.weekMonday}): *${dri.current}*${dri.isOverridden ? ` (overridden; normal rotation: ${dri.rotatedName})` : ''}`,
-    `Next week's DRI (week of ${dri.nextMonday}): ${dri.next}`,
-    `Developer rotation order: ${orderText}`,
-  ];
-  return lines.join('\n');
+  return `this week DRI is ${dri.current}`;
 }
 
 /**
