@@ -137,6 +137,9 @@ class CloudSync {
     if (code.includes('popup-closed-by-user')) {
       return 'Sign-in cancelled.';
     }
+    if (code.includes('internal-error')) {
+      return 'Google Sign-In blocked by browser/network (hard-refresh Cmd+Shift+R or allow popups for this site).';
+    }
     if (code.includes('unavailable') || code.includes('failed-precondition')) {
       return 'Firestore unreachable right now — will retry automatically.';
     }
